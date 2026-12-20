@@ -41,7 +41,8 @@ export interface DynamicClusterBodyOptions {
 
 const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.05;
-const MAX_SUBSTEPS = 3;
+const MAX_SUBSTEPS_DESKTOP = 3;
+const MAX_SUBSTEPS_MOBILE = 2;
 const MAX_BOXES_PER_CHUNK = 16;
 
 let rapierInitPromise: Promise<void> | null = null;
@@ -166,6 +167,7 @@ export function greedyMergeOccupancyToBoxes(
 }
 
 export class RapierPhysicsWorld {
+  private readonly maxSubsteps: number;
   private world: RAPIER.World | null = null;
   private eventQueue: RAPIER.EventQueue | null = null;
   private groundBody: RAPIER.RigidBody | null = null;
@@ -179,6 +181,10 @@ export class RapierPhysicsWorld {
   private terrainDirty = true;
   private initialized = false;
   private disposed = false;
+
+  constructor(options?: { mobile?: boolean }) {
+    this.maxSubsteps = options?.mobile ? MAX_SUBSTEPS_MOBILE : MAX_SUBSTEPS_DESKTOP;
+  }
 
   async init(): Promise<void> {
     if (this.initialized) return;
@@ -320,16 +326,40 @@ export class RapierPhysicsWorld {
       contactForceThreshold = 15,
     } = options;
 
+    if (
+      !Number.isFinite(position[0]) ||
+      !Number.isFinite(position[1]) ||
+      !Number.isFinite(position[2])
+    ) {
+      return null;
+    }
+
+    const safeMass = Number.isFinite(mass) ? Math.max(0.25, mass) : 1.0;
+    const safeBoxes: LocalBox[] =
+      boxes.length > 0
+        ? boxes
+        : [{ cx: 0, cy: 0, cz: 0, hx: 0.5, hy: 0.5, hz: 0.5 }];
+
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position[0], position[1], position[2])
-      .setLinearDamping(0.08)
-      .setAngularDamping(0.15)
-      .setCcdEnabled(true);
+      .setLinearDamping(0.1)
+      .setAngularDamping(0.18)
+      .setCcdEnabled(false);
 
-    if (linearVelocity) {
+    if (
+      linearVelocity &&
+      Number.isFinite(linearVelocity[0]) &&
+      Number.isFinite(linearVelocity[1]) &&
+      Number.isFinite(linearVelocity[2])
+    ) {
       bodyDesc.setLinvel(linearVelocity[0], linearVelocity[1], linearVelocity[2]);
     }
-    if (angularVelocity) {
+    if (
+      angularVelocity &&
+      Number.isFinite(angularVelocity[0]) &&
+      Number.isFinite(angularVelocity[1]) &&
+      Number.isFinite(angularVelocity[2])
+    ) {
       bodyDesc.setAngvel({
         x: angularVelocity[0],
         y: angularVelocity[1],
@@ -338,16 +368,19 @@ export class RapierPhysicsWorld {
     }
 
     const body = this.world.createRigidBody(bodyDesc);
-    const totalBoxVolume = boxes.reduce(
-      (sum, b) => sum + Math.max(0.001, b.hx * b.hy * b.hz * 8),
-      0
+    const totalBoxVolume = Math.max(
+      0.001,
+      safeBoxes.reduce(
+        (sum, b) => sum + Math.max(0.001, b.hx * b.hy * b.hz * 8),
+        0
+      )
     );
 
     const handles: number[] = [];
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i];
+    for (let i = 0; i < safeBoxes.length; i++) {
+      const b = safeBoxes[i];
       const boxVol = Math.max(0.001, b.hx * b.hy * b.hz * 8);
-      const colMass = Math.max(0.05, mass * (boxVol / totalBoxVolume));
+      const colMass = Math.max(0.05, safeMass * (boxVol / totalBoxVolume));
 
       const colDesc = RAPIER.ColliderDesc.cuboid(
         Math.max(0.025, b.hx * VOXEL_SIZE),
@@ -413,16 +446,22 @@ export class RapierPhysicsWorld {
     this.accumulator += clampedDt;
 
     let steps = 0;
-    while (this.accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
-      this.world.step(this.eventQueue);
-      this.eventQueue.drainContactForceEvents((event) => {
-        this.contactImpulses.push({
-          handleA: event.collider1(),
-          handleB: event.collider2(),
-          totalForceMagnitude: event.totalForceMagnitude(),
-          maxForceMagnitude: event.maxForceMagnitude(),
+    while (this.accumulator >= FIXED_DT && steps < this.maxSubsteps) {
+      try {
+        this.world.step(this.eventQueue);
+        this.eventQueue.drainContactForceEvents((event) => {
+          this.contactImpulses.push({
+            handleA: event.collider1(),
+            handleB: event.collider2(),
+            totalForceMagnitude: event.totalForceMagnitude(),
+            maxForceMagnitude: event.maxForceMagnitude(),
+          });
         });
-      });
+      } catch (err) {
+        console.warn('[RapierPhysicsWorld] step error:', err);
+        this.accumulator = 0;
+        break;
+      }
       this.accumulator -= FIXED_DT;
       steps++;
     }

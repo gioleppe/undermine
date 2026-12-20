@@ -22,6 +22,7 @@ import {
   TouchControls,
   generateRandomSeedCode,
   getSeedFromUrl,
+  isTouchDevice,
   pwaController,
   setSeedInUrl,
 } from '../ui';
@@ -99,6 +100,7 @@ export class GameEngine {
   private scanCooldownRemaining = 0;
   private scannedIndices: number[] = [];
   private hudUpdateAccum = 0;
+  private reconcileAccum = 0;
 
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -115,13 +117,16 @@ export class GameEngine {
   }
 
   async init(): Promise<void> {
-    this.sceneSetup = createSceneSetup(this.canvasContainer);
+    const isMobile = isTouchDevice();
+    this.sceneSetup = createSceneSetup(this.canvasContainer, { mobile: isMobile });
 
     this.meshManager = new VoxelChunkMeshManager();
     this.sceneSetup.scene.add(this.meshManager.group);
 
-    this.physicsWorld = new RapierPhysicsWorld();
-    this.detachment = new DetachmentSystem(this.sceneSetup.scene, this.physicsWorld);
+    this.physicsWorld = new RapierPhysicsWorld({ mobile: isMobile });
+    this.detachment = new DetachmentSystem(this.sceneSetup.scene, this.physicsWorld, {
+      mobile: isMobile,
+    });
 
     this.fpsController = new FpsController(this.sceneSetup.camera, this.sceneSetup.renderer.domElement);
     this.drillViewmodel = new DrillViewmodel(this.sceneSetup.camera);
@@ -187,6 +192,10 @@ export class GameEngine {
         },
         onBurst: () => {
           this.burstKeyPressed = true;
+        },
+        onAutoDrillToggle: (enabled) => {
+          this.audio.playUiClick();
+          this.hud.showToast(enabled ? 'AUTO-DRILL: ON' : 'AUTO-DRILL: OFF', enabled ? 'green' : 'amber');
         },
         onPause: () => {
           this.audio.playUiClick();
@@ -280,8 +289,10 @@ export class GameEngine {
           this.sparks.spawnSparks(ev.worldPos, [0, 1, 0], 10, 0xfff0aa);
         }
         if (ev.byPlayer) {
-          this.session?.onVoxelBrokenByPlayer();
+          this.session?.onVoxelBrokenByPlayer(ev.material);
           this.voxelsBrokenThisFrame = true;
+        } else {
+          this.session?.onVoxelBrokenByCollapse(ev.material);
         }
       }),
       gameEvents.on('drill:burst', (ev) => {
@@ -499,6 +510,7 @@ export class GameEngine {
     this.scanActiveRemaining = 0;
     this.scanCooldownRemaining = 0;
     this.scannedIndices = [];
+    this.reconcileAccum = 0;
 
     this.meshManager.rebuildAll(this.currentGrid);
     this.physicsWorld.syncTerrainColliders(this.currentGrid, true);
@@ -618,7 +630,9 @@ export class GameEngine {
       const dir = this.fpsController.getLookDirection();
       const eyePos: [number, number, number] = [eye.x, eye.y, eye.z];
       const lookDir: [number, number, number] = [dir.x, dir.y, dir.z];
-      const touchDrilling = isTouch && this.touchControls.getState().drilling;
+      const touchState = isTouch ? this.touchControls.getState() : null;
+      const touchDrilling = Boolean(touchState?.drilling);
+      const touchAutoDrill = Boolean(touchState?.autoDrill);
       const activeUpgrades = getActiveUpgrades();
       const drillState = this.drillActions.update(
         dt,
@@ -628,6 +642,7 @@ export class GameEngine {
         {
           primaryHeld: controlsActive && (this.lmbDown || touchDrilling),
           burstPressed: controlsActive && (this.rmbPressed || this.burstKeyPressed),
+          autoDrill: controlsActive && touchAutoDrill,
         },
         activeUpgrades
       );
@@ -688,6 +703,12 @@ export class GameEngine {
             physResult.newlyCollapsedVoxels,
             physResult.newlyDroppedCores
           );
+        }
+        this.reconcileAccum += rawDt;
+        if (this.reconcileAccum >= 0.5 && this.session && !this.session.cleared) {
+          this.reconcileAccum = 0;
+          const uncounted = this.detachment.getUncountedActiveTotals();
+          this.session.reconcileWithGrid(this.currentGrid, uncounted.voxels, uncounted.cores);
         }
         this.session?.tick(dt, true);
       }

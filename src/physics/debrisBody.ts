@@ -42,11 +42,14 @@ export interface DebrisBodyOptions {
   generation?: number;
   linearVelocity?: [number, number, number];
   angularVelocity?: [number, number, number];
+  maxColliderBoxes?: number;
+  castShadow?: boolean;
 }
 
 function buildClusterBoxes(
   cluster: DetachedClusterData,
-  voxels: ClusterVoxelEntry[]
+  voxels: ClusterVoxelEntry[],
+  maxColliderBoxes: number = MAX_COLLIDER_BOXES_PER_BODY
 ): ReturnType<typeof greedyMergeOccupancyToBoxes> {
   const sizeX = cluster.maxX - cluster.minX + 1;
   const sizeY = cluster.maxY - cluster.minY + 1;
@@ -81,7 +84,7 @@ function buildClusterBoxes(
       offsetX,
       offsetY,
       offsetZ,
-      MAX_COLLIDER_BOXES_PER_BODY
+      maxColliderBoxes
     );
   }
 
@@ -110,7 +113,7 @@ function buildClusterBoxes(
     0,
     0,
     0,
-    MAX_COLLIDER_BOXES_PER_BODY
+    maxColliderBoxes
   );
 
   return coarseBoxes.map((b) => ({
@@ -232,6 +235,8 @@ export class DebrisBody {
       generation = 0,
       linearVelocity,
       angularVelocity,
+      maxColliderBoxes = MAX_COLLIDER_BOXES_PER_BODY,
+      castShadow = true,
     } = options;
 
     this.id = id;
@@ -259,7 +264,7 @@ export class DebrisBody {
     // Scale cluster voxel density mass into realistic rigid-body kg.
     this.massKg = Math.max(0.5, cluster.mass * 0.25);
 
-    const boxes = buildClusterBoxes(cluster, voxels);
+    const boxes = buildClusterBoxes(cluster, voxels, maxColliderBoxes);
     const contactThreshold = Math.max(8, this.massKg * 8);
 
     const body = world.addDynamicCluster({
@@ -285,7 +290,7 @@ export class DebrisBody {
     this.geometry = buildClusterGeometry(voxels, originOffset);
 
     this.mesh = new THREE.Mesh(this.geometry, getSharedDebrisMaterial());
-    this.mesh.castShadow = true;
+    this.mesh.castShadow = castShadow;
     this.mesh.receiveShadow = true;
     this.mesh.name = `debris_${id}`;
     scene.add(this.mesh);
@@ -320,9 +325,13 @@ export class DebrisBody {
    * Returns true if this cluster is eligible to shatter given the measured impact force
    * or sudden downward velocity drop.
    */
-  shouldShatter(impactForce: number, velocityDrop: number): boolean {
+  shouldShatter(
+    impactForce: number,
+    velocityDrop: number,
+    maxGeneration: number = MAX_SHATTER_GENERATION
+  ): boolean {
     if (this.shattered) return false;
-    if (this.generation >= MAX_SHATTER_GENERATION) return false;
+    if (this.generation >= maxGeneration) return false;
     if (this.voxelCount < MIN_SHATTER_VOXELS) return false;
     if (this.age < 0.14) return false;
 

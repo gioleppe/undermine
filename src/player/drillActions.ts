@@ -20,6 +20,7 @@ export const BURST_COOLDOWN_SEC = 2.2;
 export interface DrillInputState {
   primaryHeld: boolean;
   burstPressed: boolean;
+  autoDrill?: boolean;
 }
 
 export interface DrillFrameState {
@@ -93,6 +94,9 @@ export class DrillActions {
     }
 
     const targetHit = raycastVoxels(grid, eyePos, lookDir, this.reachM);
+    const targetSpec = targetHit ? getMaterialSpec(targetHit.material) : null;
+    const autoEngaged = Boolean(input.autoDrill && targetHit && targetSpec?.destructible);
+    const continuousActive = input.primaryHeld || autoEngaged;
     let brokenThisFrame = 0;
     let justBursted = false;
     let isHitting = false;
@@ -150,11 +154,11 @@ export class DrillActions {
         direction: [lookDir[0], lookDir[1], lookDir[2]],
         brokenCount: brokenThisFrame,
       });
-    } else if (input.primaryHeld && targetHit) {
-      // Continuous hammer drill (LMB hold)
+    } else if (continuousActive && targetHit) {
+      // Continuous hammer drill (LMB hold or mobile auto-drill on destructible target)
       isHitting = true;
       hitMaterial = targetHit.material;
-      const spec = getMaterialSpec(targetHit.material);
+      const spec = targetSpec!;
 
       if (spec.destructible && safeDt > 0) {
         let upgradeMult = 1.0;
@@ -227,7 +231,7 @@ export class DrillActions {
 
     return {
       targetHit,
-      isDrilling: input.primaryHeld || justBursted,
+      isDrilling: continuousActive || justBursted,
       isHitting,
       hitMaterial,
       cooldownRemaining: this.cooldownRemaining,

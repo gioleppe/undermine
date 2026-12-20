@@ -88,10 +88,18 @@ function buildQuarryEnvironment(scene: THREE.Scene): THREE.Group {
   });
 
   const wallConfigs: Array<{ x: number; z: number; w: number; d: number; h: number }> = [
-    { x: 0, z: -39, w: 84, d: 4, h: 6.5 },
-    { x: 0, z: 39, w: 84, d: 4, h: 6.5 },
+    { x: 0, z: -39, w: 82, d: 4, h: 6.5 },
+    { x: 0, z: 39, w: 82, d: 4, h: 6.5 },
     { x: -39, z: 0, w: 4, d: 74, h: 6.5 },
     { x: 39, z: 0, w: 4, d: 74, h: 6.5 },
+  ];
+
+  // Stepped quarry rims sit strictly behind the ±41 m outer wall perimeter with no overlapping faces
+  const rimConfigs: Array<{ x: number; z: number; w: number; d: number; h: number }> = [
+    { x: 0, z: -45, w: 98, d: 8, h: 11.5 },
+    { x: 0, z: 45, w: 98, d: 8, h: 11.5 },
+    { x: -45, z: 0, w: 8, d: 82, h: 11.5 },
+    { x: 45, z: 0, w: 8, d: 82, h: 11.5 },
   ];
 
   for (const cfg of wallConfigs) {
@@ -99,15 +107,11 @@ function buildQuarryEnvironment(scene: THREE.Scene): THREE.Group {
     wall.position.set(cfg.x, cfg.h / 2, cfg.z);
     wall.receiveShadow = true;
     env.add(wall);
+  }
 
-    // Stepped quarry rim behind perimeter wall
-    const rim = new THREE.Mesh(
-      new THREE.BoxGeometry(cfg.w + 8, cfg.h + 5, cfg.d + 6),
-      upperTerraceMat
-    );
-    const sx = cfg.x === 0 ? 0 : Math.sign(cfg.x) * 4;
-    const sz = cfg.z === 0 ? 0 : Math.sign(cfg.z) * 4;
-    rim.position.set(cfg.x + sx, (cfg.h + 5) / 2, cfg.z + sz);
+  for (const cfg of rimConfigs) {
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(cfg.w, cfg.h, cfg.d), upperTerraceMat);
+    rim.position.set(cfg.x, cfg.h / 2, cfg.z);
     env.add(rim);
   }
 
@@ -131,7 +135,15 @@ function buildQuarryEnvironment(scene: THREE.Scene): THREE.Group {
   return env;
 }
 
-export function createSceneSetup(container: HTMLElement): SceneSetup {
+export interface SceneSetupOptions {
+  mobile?: boolean;
+}
+
+export function createSceneSetup(
+  container: HTMLElement,
+  options?: SceneSetupOptions
+): SceneSetup {
+  const isMobile = options?.mobile ?? false;
   const scene = new THREE.Scene();
   // Crisp sunlit brutalist quarry sky + subtle haze
   const skyColor = new THREE.Color(0xc5d8e8);
@@ -145,16 +157,21 @@ export function createSceneSetup(container: HTMLElement): SceneSetup {
   scene.add(camera);
 
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
+    antialias: !isMobile,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
   renderer.setSize(width, height);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const onContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+  renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
 
   container.innerHTML = '';
   container.appendChild(renderer.domElement);
@@ -163,7 +180,8 @@ export function createSceneSetup(container: HTMLElement): SceneSetup {
   const sunLight = new THREE.DirectionalLight(0xfff1dc, 2.35);
   sunLight.position.set(22, 34, 18);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  const shadowSize = isMobile ? 1024 : 2048;
+  sunLight.shadow.mapSize.set(shadowSize, shadowSize);
   sunLight.shadow.camera.near = 4;
   sunLight.shadow.camera.far = 95;
   const d = 24;
@@ -197,6 +215,7 @@ export function createSceneSetup(container: HTMLElement): SceneSetup {
 
   const dispose = (): void => {
     window.removeEventListener('resize', onResize);
+    renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
     envGroup.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();

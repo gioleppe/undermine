@@ -203,6 +203,28 @@ const TOUCH_CSS = `
   transform: scale(0.95);
 }
 
+.um-btn-auto {
+  grid-column: 1;
+  grid-row: 1;
+  width: 62px;
+  height: 48px;
+  border-radius: 10px;
+  font-size: 11px;
+  border-color: rgba(156, 163, 175, 0.45);
+  color: #d1d5db;
+}
+
+.um-btn-auto.is-active {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.34);
+  color: #d1fae5;
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.45);
+}
+
+.um-btn-auto:active {
+  transform: scale(0.95);
+}
+
 .um-touch-topbar {
   position: fixed;
   top: max(10px, env(safe-area-inset-top));
@@ -269,6 +291,7 @@ export interface TouchControlsCallbacks {
   onLookDelta: (dx: number, dy: number) => void;
   onJump: () => void;
   onBurst: () => void;
+  onAutoDrillToggle?: (enabled: boolean) => void;
   onPause: () => void;
   onReset: () => void;
   onNextSeed: () => void;
@@ -282,6 +305,7 @@ export interface TouchMoveState {
   moveZ: number;
   sprint: boolean;
   drilling: boolean;
+  autoDrill: boolean;
 }
 
 const JOY_MAX_RADIUS = 44;
@@ -300,6 +324,7 @@ export class TouchControls {
   private readonly drillBtn: HTMLButtonElement;
   private readonly burstBtn: HTMLButtonElement;
   private readonly jumpBtn: HTMLButtonElement;
+  private readonly autoDrillBtn: HTMLButtonElement;
 
   private playingVisible = false;
   private portraitBlocked = false;
@@ -317,6 +342,7 @@ export class TouchControls {
   private moveZ = 0;
   private sprint = false;
   private drilling = false;
+  private autoDrill = false;
 
   private readonly onResizeBound: () => void;
 
@@ -353,6 +379,12 @@ export class TouchControls {
     const actions = document.createElement('div');
     actions.className = 'um-action-cluster';
 
+    this.autoDrillBtn = document.createElement('button');
+    this.autoDrillBtn.type = 'button';
+    this.autoDrillBtn.className = 'um-touch-btn um-btn-auto';
+    this.autoDrillBtn.textContent = 'AUTO';
+    this.autoDrillBtn.setAttribute('aria-pressed', 'false');
+
     this.jumpBtn = document.createElement('button');
     this.jumpBtn.type = 'button';
     this.jumpBtn.className = 'um-touch-btn um-btn-jump';
@@ -368,7 +400,7 @@ export class TouchControls {
     this.drillBtn.className = 'um-touch-btn um-btn-drill';
     this.drillBtn.textContent = 'DRILL';
 
-    actions.append(this.jumpBtn, this.burstBtn, this.drillBtn);
+    actions.append(this.autoDrillBtn, this.jumpBtn, this.burstBtn, this.drillBtn);
 
     const topbar = document.createElement('div');
     topbar.className = 'um-touch-topbar';
@@ -436,6 +468,7 @@ export class TouchControls {
       moveZ: this.moveZ,
       sprint: this.sprint,
       drilling: this.drilling,
+      autoDrill: this.autoDrill,
     };
   }
 
@@ -632,6 +665,21 @@ export class TouchControls {
       e.stopPropagation();
       this.callbacks.onUserGesture();
       this.callbacks.onJump();
+    }, { passive: false });
+
+    // AUTO-DRILL toggle button
+    const toggleAutoDrill = (): void => {
+      this.callbacks.onUserGesture();
+      this.autoDrill = !this.autoDrill;
+      this.autoDrillBtn.classList.toggle('is-active', this.autoDrill);
+      this.autoDrillBtn.setAttribute('aria-pressed', String(this.autoDrill));
+      this.autoDrillBtn.textContent = this.autoDrill ? 'AUTO ON' : 'AUTO';
+      this.callbacks.onAutoDrillToggle?.(this.autoDrill);
+    };
+    this.autoDrillBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleAutoDrill();
     }, { passive: false });
   }
 

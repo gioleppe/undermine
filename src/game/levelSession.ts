@@ -1,4 +1,5 @@
 import {
+  VoxelMaterial,
   gameEvents,
   recordSeedResult,
   type DetachmentEvent,
@@ -7,6 +8,7 @@ import {
   type LevelMetrics,
 } from '../core';
 import type { GeneratedLevel } from '../procgen';
+import type { VoxelGrid } from '../voxel';
 import type { HudProgressData, VictoryStats } from '../ui';
 
 const CHAIN_REACTION_WINDOW_SEC = 3.0;
@@ -91,9 +93,65 @@ export class LevelSession {
     return this.lastVictoryStats;
   }
 
-  onVoxelBrokenByPlayer(): void {
+  onVoxelBrokenByPlayer(material?: VoxelMaterial): void {
     this.drilledCount++;
+    if (material === VoxelMaterial.Keystone) {
+      this.coresDropped++;
+    }
     this.evaluateGoals();
+  }
+
+  onVoxelBrokenByCollapse(material?: VoxelMaterial): void {
+    if (material === VoxelMaterial.Air || material === VoxelMaterial.Bedrock) return;
+    this.collapsedVoxels++;
+    if (material === VoxelMaterial.Keystone) {
+      this.coresDropped++;
+    }
+    this.evaluateGoals();
+  }
+
+  reconcileWithGrid(
+    grid: VoxelGrid,
+    uncountedActiveVoxels: number,
+    uncountedActiveCores: number
+  ): void {
+    if (this.cleared) return;
+
+    const mats = grid.materials;
+    let remainingStructural = 0;
+    let remainingCores = 0;
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i] as VoxelMaterial;
+      if (m !== VoxelMaterial.Air && m !== VoxelMaterial.Bedrock) {
+        remainingStructural++;
+        if (m === VoxelMaterial.Keystone) {
+          remainingCores++;
+        }
+      }
+    }
+
+    const totalAccountedMissing = Math.max(
+      0,
+      this.metrics.structuralVoxels - remainingStructural - uncountedActiveVoxels
+    );
+    const expectedCollapsed = Math.max(0, totalAccountedMissing - this.drilledCount);
+    const expectedCoresDropped = Math.max(
+      0,
+      this.metrics.coreVoxels - remainingCores - uncountedActiveCores
+    );
+
+    let changed = false;
+    if (expectedCollapsed > this.collapsedVoxels) {
+      this.collapsedVoxels = expectedCollapsed;
+      changed = true;
+    }
+    if (expectedCoresDropped > this.coresDropped) {
+      this.coresDropped = expectedCoresDropped;
+      changed = true;
+    }
+    if (changed) {
+      this.evaluateGoals();
+    }
   }
 
   onDetachment(event: DetachmentEvent): void {

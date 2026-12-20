@@ -31,7 +31,22 @@ export interface DetachmentUpdateResult {
   activeTelegraphCount: number;
 }
 
-const MAX_DYNAMIC_BODIES = 48;
+export interface DetachmentSystemOptions {
+  supportRatioMin?: number;
+  mobile?: boolean;
+}
+
+const MAX_DYNAMIC_BODIES_DESKTOP = 40;
+const MAX_DYNAMIC_BODIES_MOBILE = 20;
+const MAX_COLLIDER_BOXES_DESKTOP = 16;
+const MAX_COLLIDER_BOXES_MOBILE = 8;
+const MAX_SHATTERS_PER_FRAME_DESKTOP = 2;
+const MAX_SHATTERS_PER_FRAME_MOBILE = 1;
+const MAX_SHATTER_GEN_DESKTOP = 3;
+const MAX_SHATTER_GEN_MOBILE = 2;
+const MAX_TERRAIN_CRUSHES_DESKTOP = 2;
+const MAX_TERRAIN_CRUSHES_MOBILE = 1;
+const MIN_DEBRIS_BODY_VOXELS = 3;
 const COLLAPSE_DROP_DELTA_M = 0.65;
 const COLLAPSE_SETTLE_SECONDS = 0.45;
 const SETTLED_SPEED_SQ = 0.25 * 0.25;
@@ -45,22 +60,63 @@ export class DetachmentSystem {
   private readonly telegraphs: ActiveStressTelegraph[] = [];
   private readonly telegraphedVoxels = new Set<number>();
 
+  private readonly mobile: boolean;
+  private readonly maxDynamicBodies: number;
+  private readonly maxColliderBoxes: number;
+  private readonly maxShattersPerFrame: number;
+  private readonly maxShatterGeneration: number;
+  private readonly maxTerrainCrushesPerFrame: number;
+
   private nextClusterId = 1;
   private nextTelegraphId = 1;
   private supportRatioMin: number;
+  private pendingCollapsedVoxels = 0;
+  private pendingDroppedCores = 0;
 
   constructor(
     scene: THREE.Scene,
     physicsWorld: RapierPhysicsWorld,
-    supportRatioMin: number = SUPPORT_RATIO_MIN
+    supportRatioMinOrOptions: number | DetachmentSystemOptions = SUPPORT_RATIO_MIN
   ) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
-    this.supportRatioMin = supportRatioMin;
+    if (typeof supportRatioMinOrOptions === 'number') {
+      this.supportRatioMin = supportRatioMinOrOptions;
+      this.mobile = false;
+    } else {
+      this.supportRatioMin = supportRatioMinOrOptions.supportRatioMin ?? SUPPORT_RATIO_MIN;
+      this.mobile = supportRatioMinOrOptions.mobile ?? false;
+    }
+    this.maxDynamicBodies = this.mobile
+      ? MAX_DYNAMIC_BODIES_MOBILE
+      : MAX_DYNAMIC_BODIES_DESKTOP;
+    this.maxColliderBoxes = this.mobile
+      ? MAX_COLLIDER_BOXES_MOBILE
+      : MAX_COLLIDER_BOXES_DESKTOP;
+    this.maxShattersPerFrame = this.mobile
+      ? MAX_SHATTERS_PER_FRAME_MOBILE
+      : MAX_SHATTERS_PER_FRAME_DESKTOP;
+    this.maxShatterGeneration = this.mobile
+      ? MAX_SHATTER_GEN_MOBILE
+      : MAX_SHATTER_GEN_DESKTOP;
+    this.maxTerrainCrushesPerFrame = this.mobile
+      ? MAX_TERRAIN_CRUSHES_MOBILE
+      : MAX_TERRAIN_CRUSHES_DESKTOP;
   }
 
   getActiveBodies(): readonly DebrisBody[] {
     return this.bodies;
+  }
+
+  getUncountedActiveTotals(): { voxels: number; cores: number } {
+    let voxels = 0;
+    let cores = 0;
+    for (let i = 0; i < this.bodies.length; i++) {
+      const b = this.bodies[i];
+      if (!b.countedAsCollapsed) voxels += b.voxelCount;
+      if (!b.countedCoresDropped) cores += b.coreVoxelCount;
+    }
+    return { voxels, cores };
   }
 
   getActiveTelegraphs(): readonly ActiveStressTelegraph[] {
@@ -115,11 +171,26 @@ export class DetachmentSystem {
         coreVoxelCount: cluster.coreVoxelCount,
       });
 
-      this.spawnDebrisBody(cluster, grid, clusterId, 0, [
-        (Math.random() - 0.5) * 0.25,
-        -0.35,
-        (Math.random() - 0.5) * 0.25,
-      ]);
+      if (cluster.voxelCount < MIN_DEBRIS_BODY_VOXELS) {
+        // Tiny 1-2 voxel fragments crumble immediately into particles without allocating a full rigid body.
+        this.pendingCollapsedVoxels += cluster.voxelCount;
+        this.pendingDroppedCores += cluster.coreVoxelCount;
+        gameEvents.emit('physics:crumble', {
+          worldPos: worldCenter,
+          material: cluster.dominantMaterial,
+          speed: 3.0,
+        });
+      } else {
+        const body = this.spawnDebrisBody(cluster, grid, clusterId, 0, [
+          (Math.random() - 0.5) * 0.25,
+          -0.35,
+          (Math.random() - 0.5) * 0.25,
+        ]);
+        if (!body) {
+          this.pendingCollapsedVoxels += cluster.voxelCount;
+          this.pendingDroppedCores += cluster.coreVoxelCount;
+        }
+      }
 
       spawned.push(cluster);
     }
@@ -183,7 +254,7 @@ export class DetachmentSystem {
     if (!this.physicsWorld.isReady()) return null;
 
     // Enforce body cap by evicting oldest settled/small body if needed.
-    if (this.bodies.length >= MAX_DYNAMIC_BODIES) {
+    if (this.bodies.length >= this.maxDynamicBodies) {
       let evictIndex = -1;
       let bestScore = -1;
       for (let i = 0; i < this.bodies.length; i++) {
@@ -196,34 +267,49 @@ export class DetachmentSystem {
       }
       if (evictIndex >= 0) {
         const evicted = this.bodies.splice(evictIndex, 1)[0];
+        if (!evicted.countedAsCollapsed) {
+          this.pendingCollapsedVoxels += evicted.voxelCount;
+        }
+        if (!evicted.countedCoresDropped && evicted.coreVoxelCount > 0) {
+          this.pendingDroppedCores += evicted.coreVoxelCount;
+        }
         this.bodyByHandle.delete(evicted.body.handle);
         evicted.dispose(this.physicsWorld, this.scene);
       }
     }
 
-    const debris = new DebrisBody({
-      id: clusterId,
-      cluster,
-      grid,
-      world: this.physicsWorld,
-      scene: this.scene,
-      generation,
-      linearVelocity: linearVelocity ?? [0, 0, 0],
-      angularVelocity: angularVelocity ?? [
-        (Math.random() - 0.5) * 0.6,
-        (Math.random() - 0.5) * 0.3,
-        (Math.random() - 0.5) * 0.6,
-      ],
-    });
+    try {
+      const debris = new DebrisBody({
+        id: clusterId,
+        cluster,
+        grid,
+        world: this.physicsWorld,
+        scene: this.scene,
+        generation,
+        linearVelocity: linearVelocity ?? [0, 0, 0],
+        angularVelocity: angularVelocity ?? [
+          (Math.random() - 0.5) * 0.6,
+          (Math.random() - 0.5) * 0.3,
+          (Math.random() - 0.5) * 0.6,
+        ],
+        maxColliderBoxes: this.maxColliderBoxes,
+        castShadow: !this.mobile && cluster.voxelCount >= 80,
+      });
 
-    this.bodies.push(debris);
-    this.bodyByHandle.set(debris.body.handle, debris);
-    return debris;
+      this.bodies.push(debris);
+      this.bodyByHandle.set(debris.body.handle, debris);
+      return debris;
+    } catch (err) {
+      console.warn('[DetachmentSystem] Failed to spawn debris body:', err);
+      return null;
+    }
   }
 
   update(dt: number, grid: VoxelGrid): DetachmentUpdateResult {
-    let newlyCollapsedVoxels = 0;
-    let newlyDroppedCores = 0;
+    let newlyCollapsedVoxels = this.pendingCollapsedVoxels;
+    let newlyDroppedCores = this.pendingDroppedCores;
+    this.pendingCollapsedVoxels = 0;
+    this.pendingDroppedCores = 0;
 
     // 1. Advance active stress telegraphs and fracture expired necks.
     let fracturedAny = false;
@@ -295,6 +381,7 @@ export class DetachmentSystem {
     // 4. Sync transforms, score collapsed mass/cores, shed crumble, crush weak terrain, and detect shatters.
     const toShatter: Array<{ debris: DebrisBody; impactForce: number }> = [];
     let terrainCrushedAny = false;
+    let terrainCrushesThisFrame = 0;
 
     for (let i = this.bodies.length - 1; i >= 0; i--) {
       const debris = this.bodies[i];
@@ -333,22 +420,19 @@ export class DetachmentSystem {
         });
       }
 
-      // Count collapsed mass once it drops meaningfully, settles, or falls below core height.
-      if (
-        !debris.countedAsCollapsed &&
-        (debris.initialY - wy >= COLLAPSE_DROP_DELTA_M ||
-          wy < CORE_DROP_HEIGHT_M ||
-          debris.settledTime >= COLLAPSE_SETTLE_SECONDS)
-      ) {
+      // Count collapsed mass once it drops meaningfully, settles, falls below core height, or has been detached for 2.5s.
+      const hasCollapsed =
+        debris.initialY - wy >= COLLAPSE_DROP_DELTA_M ||
+        wy < CORE_DROP_HEIGHT_M ||
+        debris.settledTime >= COLLAPSE_SETTLE_SECONDS ||
+        debris.age >= 2.5;
+
+      if (!debris.countedAsCollapsed && hasCollapsed) {
         debris.countedAsCollapsed = true;
         newlyCollapsedVoxels += debris.voxelCount;
       }
 
-      if (
-        !debris.countedCoresDropped &&
-        debris.coreVoxelCount > 0 &&
-        wy < CORE_DROP_HEIGHT_M
-      ) {
+      if (!debris.countedCoresDropped && debris.coreVoxelCount > 0 && hasCollapsed) {
         debris.countedCoresDropped = true;
         newlyDroppedCores += debris.coreVoxelCount;
       }
@@ -357,12 +441,14 @@ export class DetachmentSystem {
 
       // Heavy falling chunks can crush/damage static weak voxels on hard impact (chain demolition)
       if (
+        terrainCrushesThisFrame < this.maxTerrainCrushesPerFrame &&
         debris.voxelCount >= 28 &&
         debris.massKg >= 10 &&
         debris.crushTerrainCooldown <= 0 &&
         debris.age > 0.18 &&
         (impactForce >= debris.massKg * 18 || velDrop >= 2.8)
       ) {
+        terrainCrushesThisFrame++;
         debris.crushTerrainCooldown = 0.35;
         const crushRadius = Math.min(0.95, 0.38 + Math.cbrt(debris.voxelCount) * 0.08);
         const crushDamage = Math.min(180, 45 + debris.massKg * 1.6);
@@ -383,7 +469,10 @@ export class DetachmentSystem {
         }
       }
 
-      if (debris.shouldShatter(impactForce, velDrop)) {
+      if (
+        toShatter.length < this.maxShattersPerFrame &&
+        debris.shouldShatter(impactForce, velDrop, this.maxShatterGeneration)
+      ) {
         debris.shattered = true;
         toShatter.push({ debris, impactForce });
       } else if (
@@ -425,7 +514,7 @@ export class DetachmentSystem {
       this.onVoxelsChanged(grid);
     }
 
-    // 5. Process impact shatters outside main iteration.
+    // 5. Process impact shatters outside main iteration (throttled per frame for mobile stability).
     for (let s = 0; s < toShatter.length; s++) {
       const { debris, impactForce } = toShatter[s];
       const pieces = debris.splitForShatter(grid);
@@ -444,8 +533,11 @@ export class DetachmentSystem {
       debris.dispose(this.physicsWorld, this.scene);
 
       let spawnedCount = 0;
+      let spawnedVoxels = 0;
+      let spawnedCores = 0;
       for (let p = 0; p < pieces.length; p++) {
         const piece = pieces[p];
+        if (piece.voxelCount < MIN_DEBRIS_BODY_VOXELS) continue;
         const angle = (p / Math.max(1, pieces.length)) * Math.PI * 2;
         const spread = 0.8 + Math.random() * 0.8;
         const child = this.spawnDebrisBody(
@@ -468,7 +560,17 @@ export class DetachmentSystem {
           child.countedAsCollapsed = parentCountedCollapsed;
           child.countedCoresDropped = parentCountedCores;
           spawnedCount++;
+          spawnedVoxels += piece.voxelCount;
+          spawnedCores += piece.coreVoxelCount;
         }
+      }
+
+      // Credit any voxels/cores from unspawned shards so collapse totals never leak.
+      if (!parentCountedCollapsed && debris.voxelCount > spawnedVoxels) {
+        newlyCollapsedVoxels += debris.voxelCount - spawnedVoxels;
+      }
+      if (!parentCountedCores && debris.coreVoxelCount > spawnedCores) {
+        newlyDroppedCores += debris.coreVoxelCount - spawnedCores;
       }
 
       const intensity = Math.min(1, Math.max(0.25, impactForce / 200));
@@ -479,6 +581,16 @@ export class DetachmentSystem {
         intensity,
         pieceCount: spawnedCount || pieces.length,
       });
+    }
+
+    // Drain any pending credits accumulated during eviction/re-detachment this tick.
+    if (this.pendingCollapsedVoxels > 0) {
+      newlyCollapsedVoxels += this.pendingCollapsedVoxels;
+      this.pendingCollapsedVoxels = 0;
+    }
+    if (this.pendingDroppedCores > 0) {
+      newlyDroppedCores += this.pendingDroppedCores;
+      this.pendingDroppedCores = 0;
     }
 
     return {
@@ -544,6 +656,8 @@ export class DetachmentSystem {
     this.physicsWorld.markTerrainDirty();
     this.nextClusterId = 1;
     this.nextTelegraphId = 1;
+    this.pendingCollapsedVoxels = 0;
+    this.pendingDroppedCores = 0;
   }
 
   dispose(): void {

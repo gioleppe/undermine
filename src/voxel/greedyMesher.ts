@@ -116,6 +116,13 @@ function buildGreedyMesh(
 
     if (uLen <= 0 || vLen <= 0) continue;
 
+    const udx = u === 0 ? 1 : 0;
+    const udy = u === 1 ? 1 : 0;
+    const udz = u === 2 ? 1 : 0;
+    const vdx = v === 0 ? 1 : 0;
+    const vdy = v === 1 ? 1 : 0;
+    const vdz = v === 2 ? 1 : 0;
+
     const mask = new Int32Array(uLen * vLen);
 
     for (let dir = 0; dir < 2; dir++) {
@@ -145,61 +152,32 @@ function buildGreedyMesh(
             pos[u] = cu;
             nPos[u] = cu;
 
-            const mat = sampler.getMat(pos[0], pos[1], pos[2]);
+            const px = pos[0];
+            const py = pos[1];
+            const pz = pos[2];
+            const mat = sampler.getMat(px, py, pz);
             if (mat === VoxelMaterial.Air) continue;
-            if (sampler.getMat(nPos[0], nPos[1], nPos[2]) !== VoxelMaterial.Air) {
+
+            const npx = nPos[0];
+            const npy = nPos[1];
+            const npz = nPos[2];
+            if (sampler.getMat(npx, npy, npz) !== VoxelMaterial.Air) {
               continue;
             }
 
-            const crack = sampler.getCrackBucket(pos[0], pos[1], pos[2], mat);
-            const stress = sampler.getStress(pos[0], pos[1], pos[2]);
+            const crack = sampler.getCrackBucket(px, py, pz, mat);
+            const stress = sampler.getStress(px, py, pz);
 
-            // Sample AO occluders on the adjacent air plane (nPos)
-            const s1Neg = (() => {
-              const p = [nPos[0], nPos[1], nPos[2]];
-              p[u] -= 1;
-              return isSolid(p[0], p[1], p[2]);
-            })();
-            const s1Pos = (() => {
-              const p = [nPos[0], nPos[1], nPos[2]];
-              p[u] += 1;
-              return isSolid(p[0], p[1], p[2]);
-            })();
-            const s2Neg = (() => {
-              const p = [nPos[0], nPos[1], nPos[2]];
-              p[v] -= 1;
-              return isSolid(p[0], p[1], p[2]);
-            })();
-            const s2Pos = (() => {
-              const p = [nPos[0], nPos[1], nPos[2]];
-              p[v] += 1;
-              return isSolid(p[0], p[1], p[2]);
-            })();
+            // Sample AO occluders on the adjacent air plane (nPos) without heap allocations
+            const s1Neg = isSolid(npx - udx, npy - udy, npz - udz);
+            const s1Pos = isSolid(npx + udx, npy + udy, npz + udz);
+            const s2Neg = isSolid(npx - vdx, npy - vdy, npz - vdz);
+            const s2Pos = isSolid(npx + vdx, npy + vdy, npz + vdz);
 
-            const c00 = (() => {
-              const p = [nPos[0], nPos[1], nPos[2]];
-              p[u] -= 1;
-              p[v] -= 1;
-              return isSolid(p[0], p[1], p[2]);
-            })();
-            const c10 = (() => {
-              const p = [nPos[0], nPos[1], nPos[2]];
-              p[u] += 1;
-              p[v] -= 1;
-              return isSolid(p[0], p[1], p[2]);
-            })();
-            const c11 = (() => {
-              const p = [nPos[0], nPos[1], nPos[2]];
-              p[u] += 1;
-              p[v] += 1;
-              return isSolid(p[0], p[1], p[2]);
-            })();
-            const c01 = (() => {
-              const p = [nPos[0], nPos[1], nPos[2]];
-              p[u] -= 1;
-              p[v] += 1;
-              return isSolid(p[0], p[1], p[2]);
-            })();
+            const c00 = isSolid(npx - udx - vdx, npy - udy - vdy, npz - udz - vdz);
+            const c10 = isSolid(npx + udx - vdx, npy + udy - vdy, npz + udz - vdz);
+            const c11 = isSolid(npx + udx + vdx, npy + udy + vdy, npz + udz + vdz);
+            const c01 = isSolid(npx - udx + vdx, npy - udy + vdy, npz - udz + vdz);
 
             const ao00 = vertexAO(s1Neg, s2Neg, c00);
             const ao10 = vertexAO(s1Pos, s2Neg, c10);
