@@ -1,3 +1,5 @@
+import { pwaController } from './pwa';
+
 const TOUCH_STYLE_ID = 'undermine-touch-controls-style';
 
 const TOUCH_CSS = `
@@ -69,6 +71,57 @@ const TOUCH_CSS = `
   font-size: 13px;
   line-height: 1.5;
   color: #9ca3af;
+}
+
+.um-rotate-install {
+  margin-top: 8px;
+  padding: 14px 16px;
+  max-width: 310px;
+  width: 100%;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.um-rotate-install.is-hidden {
+  display: none;
+}
+
+.um-rotate-install-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #fbbf24;
+}
+
+.um-rotate-install-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #d1d5db;
+}
+
+.um-rotate-install-btn {
+  padding: 10px 18px;
+  border: 2px solid #f59e0b;
+  border-radius: 8px;
+  background: #f59e0b;
+  color: #111827;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.um-rotate-install-btn:active {
+  transform: scale(0.96);
 }
 
 .um-touch-layer {
@@ -317,6 +370,9 @@ export class TouchControls {
   private readonly enabled: boolean;
 
   private readonly rotateOverlay: HTMLDivElement;
+  private readonly rotateInstallBox: HTMLDivElement;
+  private readonly rotateInstallText: HTMLParagraphElement;
+  private readonly rotateInstallBtn: HTMLButtonElement;
   private readonly touchLayer: HTMLDivElement;
   private readonly lookZone: HTMLDivElement;
   private readonly joyZone: HTMLDivElement;
@@ -345,6 +401,7 @@ export class TouchControls {
   private autoDrill = false;
 
   private readonly onResizeBound: () => void;
+  private readonly unsubPwa: () => void;
 
   constructor(callbacks: TouchControlsCallbacks, container?: HTMLElement | null) {
     this.callbacks = callbacks;
@@ -354,7 +411,7 @@ export class TouchControls {
 
     this.injectStyles();
 
-    // Portrait -> Landscape prompt
+    // Portrait -> Landscape prompt (+ PWA install prompt when not installed)
     this.rotateOverlay = document.createElement('div');
     this.rotateOverlay.className = 'um-rotate-overlay';
     this.rotateOverlay.innerHTML = `
@@ -362,6 +419,25 @@ export class TouchControls {
       <h2 class="um-rotate-title">ROTATE TO LANDSCAPE</h2>
       <p class="um-rotate-desc">Turn your phone sideways for full-screen dual-thumb demolition controls.</p>
     `;
+
+    this.rotateInstallBox = document.createElement('div');
+    this.rotateInstallBox.className = 'um-rotate-install is-hidden';
+    const installTitle = document.createElement('div');
+    installTitle.className = 'um-rotate-install-title';
+    installTitle.textContent = 'INSTALL AS APP';
+    this.rotateInstallText = document.createElement('p');
+    this.rotateInstallText.className = 'um-rotate-install-text';
+    this.rotateInstallBtn = document.createElement('button');
+    this.rotateInstallBtn.type = 'button';
+    this.rotateInstallBtn.className = 'um-rotate-install-btn';
+    this.rotateInstallBtn.textContent = 'INSTALL UNDERMINE';
+    this.rotateInstallBtn.addEventListener('click', async () => {
+      this.callbacks.onUserGesture();
+      await pwaController.promptInstall();
+      this.updateInstallPromptUi();
+    });
+    this.rotateInstallBox.append(installTitle, this.rotateInstallText, this.rotateInstallBtn);
+    this.rotateOverlay.appendChild(this.rotateInstallBox);
 
     // Active gameplay dual-thumb controls
     this.touchLayer = document.createElement('div');
@@ -443,6 +519,8 @@ export class TouchControls {
     this.onResizeBound = () => this.updateOrientationState();
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('orientationchange', this.onResizeBound);
+    this.unsubPwa = pwaController.subscribe(() => this.updateInstallPromptUi());
+    this.updateInstallPromptUi();
     this.updateOrientationState();
   }
 
@@ -507,6 +585,28 @@ export class TouchControls {
       orientation?.lock?.('landscape')?.catch(() => {});
     } catch {
       // iOS Safari does not support ScreenOrientation.lock; rotate prompt handles it
+    }
+  }
+
+  private updateInstallPromptUi(): void {
+    if (!this.enabled || pwaController.isStandalone()) {
+      this.rotateInstallBox.classList.add('is-hidden');
+      return;
+    }
+
+    this.rotateInstallBox.classList.remove('is-hidden');
+    if (pwaController.canPromptInstall()) {
+      this.rotateInstallText.innerHTML =
+        'Install UNDERMINE for true fullscreen landscape without browser bars.';
+      this.rotateInstallBtn.style.display = '';
+    } else if (pwaController.canShowIosInstallHint()) {
+      this.rotateInstallText.innerHTML =
+        'In Safari, tap <strong>Share</strong> then <strong>Add to Home Screen</strong> for fullscreen landscape.';
+      this.rotateInstallBtn.style.display = 'none';
+    } else {
+      this.rotateInstallText.innerHTML =
+        'Use your browser menu → <strong>Install App</strong> / <strong>Add to Home Screen</strong> for fullscreen landscape.';
+      this.rotateInstallBtn.style.display = 'none';
     }
   }
 
@@ -711,6 +811,7 @@ export class TouchControls {
   dispose(): void {
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('orientationchange', this.onResizeBound);
+    this.unsubPwa();
     this.container.innerHTML = '';
   }
 }

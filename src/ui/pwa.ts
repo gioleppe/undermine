@@ -16,11 +16,19 @@ interface FullscreenElement extends HTMLElement {
 
 type PwaChangeListener = () => void;
 
+export const APP_VERSION: string =
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev';
+
+const RELOADED_VERSION_KEY = 'undermine_reloaded_version';
+
 export class PwaController {
   private deferredPrompt: BeforeInstallPromptEvent | null = null;
   private installed = false;
   private readonly listeners = new Set<PwaChangeListener>();
   private initialized = false;
+  private swRegistration: ServiceWorkerRegistration | null = null;
+  private checkingUpdate = false;
+  private updatingToVersion: string | null = null;
 
   init(): void {
     if (this.initialized || typeof window === 'undefined') return;
@@ -42,10 +50,94 @@ export class PwaController {
     document.addEventListener('fullscreenchange', () => this.notify());
     document.addEventListener('webkitfullscreenchange', () => this.notify());
 
-    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => undefined);
+    const canUseSw =
+      'serviceWorker' in navigator &&
+      (location.protocol === 'https:' ||
+        location.hostname === 'localhost' ||
+        location.hostname === '127.0.0.1');
+
+    if (canUseSw) {
+      const registerSw = (): void => {
+        navigator.serviceWorker
+          .register('./sw.js', { scope: './', updateViaCache: 'none' })
+          .then((reg) => {
+            this.swRegistration = reg;
+            void reg.update().catch(() => undefined);
+          })
+          .catch(() => undefined);
+      };
+      if (document.readyState === 'complete') {
+        registerSw();
+      } else {
+        window.addEventListener('load', registerSw, { once: true });
+      }
+    }
+
+    // Check embedded DateVer against server version.json on startup and when returning to foreground.
+    void this.checkForUpdate();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void this.swRegistration?.update().catch(() => undefined);
+        void this.checkForUpdate();
+      }
+    });
+  }
+
+  getVersion(): string {
+    return APP_VERSION;
+  }
+
+  getUpdatingToVersion(): string | null {
+    return this.updatingToVersion;
+  }
+
+  async checkForUpdate(): Promise<boolean> {
+    if (typeof window === 'undefined' || APP_VERSION === 'dev' || this.checkingUpdate) {
+      return false;
+    }
+    if (location.protocol !== 'https:' && location.protocol !== 'http:') {
+      return false;
+    }
+    this.checkingUpdate = true;
+    try {
+      const res = await fetch(`./version.json?t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
       });
+      if (!res.ok) return false;
+      const data = (await res.json()) as { version?: unknown };
+      const remoteVersion = typeof data.version === 'string' ? data.version.trim() : '';
+      if (!remoteVersion || remoteVersion === APP_VERSION) {
+        return false;
+      }
+
+      // Guard against reload loops if a CDN edge still serves an older index.html briefly.
+      try {
+        if (sessionStorage.getItem(RELOADED_VERSION_KEY) === remoteVersion) {
+          return false;
+        }
+        sessionStorage.setItem(RELOADED_VERSION_KEY, remoteVersion);
+      } catch {
+        // Ignore storage restrictions
+      }
+
+      this.updatingToVersion = remoteVersion;
+      this.notify();
+
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if (this.swRegistration) {
+        await this.swRegistration.update().catch(() => undefined);
+      }
+      window.location.reload();
+      return true;
+    } catch {
+      // Offline or transient network error; continue with cached build.
+      return false;
+    } finally {
+      this.checkingUpdate = false;
     }
   }
 

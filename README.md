@@ -15,6 +15,8 @@ npm run build         # Production build into dist/
 
 The live site is hosted from the sibling repository `C:\Users\tommaso.colella\projects\gioleppe.github.io` under `static\undermine\`.
 
+`npm run build` automatically embeds a UTC DateVer (`YYYY.MM.DD.HHmm`), writes `dist\version.json`, and stamps `dist\sw.js`'s cache name so installed PWAs detect the new version on startup, clear old caches, and reload automatically.
+
 After verifying, committing, and pushing changes in this repository:
 
 ```powershell

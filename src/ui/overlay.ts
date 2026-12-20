@@ -822,12 +822,16 @@ export class OverlayController {
         ? `Start Contract: ${selectedContract.title}`
         : 'Start Demolition';
 
+    const versionTag = pwaController.getUpdatingToVersion()
+      ? `Updating to v${pwaController.getUpdatingToVersion()}...`
+      : `v${pwaController.getVersion()}`;
+
     this.backdrop.innerHTML = `
       <div class="um-panel" role="dialog" aria-modal="true" aria-label="UNDERMINE Start">
         <div class="um-panel-header">
           <div>
             <h1 class="um-title">UNDERMINE</h1>
-            <p class="um-tagline">Read the load paths. Bore the weak substrate. Bring it down.</p>
+            <p class="um-tagline">Read the load paths. Bore the weak substrate. Bring it down. <span style="opacity:0.6">· ${versionTag}</span></p>
           </div>
           <div class="um-total-stars">★ ${totalStars}</div>
         </div>

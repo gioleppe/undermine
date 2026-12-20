@@ -1,4 +1,4 @@
-const CACHE_NAME = 'undermine-v1';
+const CACHE_NAME = 'undermine-__APP_VERSION__';
 const APP_SHELL = [
   './',
   './index.html',
@@ -35,6 +35,12 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  // Never cache version.json or sw.js so startup update checks always hit the network.
+  if (url.pathname.endsWith('/version.json') || url.pathname.endsWith('/sw.js')) {
+    event.respondWith(fetch(req, { cache: 'no-store' }));
+    return;
+  }
 
   // Network-first for HTML navigations so fresh deploys arrive promptly.
   if (req.mode === 'navigate') {
