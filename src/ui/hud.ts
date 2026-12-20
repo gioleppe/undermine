@@ -1,0 +1,656 @@
+import { MATERIALS, VoxelMaterial, type GoalProgress, type LevelConfig } from '../core';
+
+export interface HudProgressData {
+  goals: GoalProgress[];
+  collapsedRatio: number;
+  drilledCount: number;
+  drillBudget: number;
+  elapsedSeconds: number;
+}
+
+export type ToastAccent = 'amber' | 'green' | 'red';
+
+const HUD_STYLE_ID = 'undermine-hud-style';
+const RING_RADIUS = 21;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+const HUD_CSS = `
+#hud {
+  font-family: ui-monospace, SFMono-Regular, 'Cascadia Mono', 'Segoe UI Mono', Menlo, Consolas, monospace;
+  color: #f3f4f6;
+  pointer-events: none;
+  user-select: none;
+}
+
+.um-hud-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.um-hud-root.is-hidden {
+  display: none;
+}
+
+/* Top-left status cluster */
+.um-hud-status {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 224px;
+  padding: 10px 12px;
+  background: rgba(18, 21, 25, 0.84);
+  border: 1px solid rgba(156, 163, 175, 0.3);
+  border-left: 3px solid #f59e0b;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.um-hud-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.um-seed-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f59e0b;
+  letter-spacing: 0.1em;
+}
+
+.um-hud-timer {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e5e7eb;
+  font-variant-numeric: tabular-nums;
+}
+
+.um-mute-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border: 1px solid rgba(156, 163, 175, 0.35);
+  color: #d1d5db;
+  background: rgba(31, 41, 55, 0.7);
+}
+
+.um-mute-badge.is-muted {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(127, 29, 29, 0.45);
+}
+
+.um-bar-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.um-bar-track {
+  width: 100%;
+  height: 7px;
+  background: rgba(55, 65, 81, 0.8);
+  border: 1px solid rgba(156, 163, 175, 0.25);
+  overflow: hidden;
+}
+
+.um-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: #f59e0b;
+  transition: width 110ms linear;
+}
+
+.um-drilled-val {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #e5e7eb;
+}
+
+.um-drilled-val.is-warn {
+  color: #fbbf24;
+}
+
+.um-drilled-val.is-over {
+  color: #f87171;
+}
+
+/* Top-right 3-goal tracker */
+.um-hud-goals {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 248px;
+  max-width: 310px;
+  padding: 10px 12px;
+  background: rgba(18, 21, 25, 0.84);
+  border: 1px solid rgba(156, 163, 175, 0.3);
+  border-right: 3px solid #9ca3af;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.um-goals-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #9ca3af;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(156, 163, 175, 0.2);
+}
+
+.um-goal-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: #d1d5db;
+}
+
+.um-goal-item.is-done {
+  color: #fef3c7;
+}
+
+.um-goal-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.um-goal-stars {
+  flex-shrink: 0;
+  font-size: 11px;
+  letter-spacing: -1px;
+  color: #4b5563;
+}
+
+.um-goal-item.is-done .um-goal-stars {
+  color: #f59e0b;
+  text-shadow: 0 0 8px rgba(245, 158, 11, 0.65);
+}
+
+.um-goal-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.um-goal-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #9ca3af;
+}
+
+.um-goal-item.is-done .um-goal-count {
+  color: #f59e0b;
+}
+
+/* Center crosshair + cooldown ring */
+.um-crosshair-wrap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.um-crosshair-ring {
+  position: relative;
+  width: 50px;
+  height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 60ms ease-out;
+}
+
+.um-crosshair-ring.is-hitting {
+  transform: scale(1.16);
+}
+
+.um-crosshair-svg {
+  position: absolute;
+  inset: 0;
+  width: 50px;
+  height: 50px;
+  transform: rotate(-90deg);
+}
+
+.um-ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 2;
+}
+
+.um-ring-arc {
+  fill: none;
+  stroke: #f59e0b;
+  stroke-width: 2.5;
+  stroke-linecap: butt;
+  transition: stroke-dashoffset 60ms linear, stroke 120ms ease;
+}
+
+.um-ring-arc.is-ready {
+  stroke: #fbbf24;
+  filter: drop-shadow(0 0 3px rgba(245, 158, 11, 0.65));
+}
+
+.um-crosshair-outline {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border: 2px solid #9aa0a6;
+  transition: border-color 100ms ease, transform 60ms ease-out;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+.um-crosshair-ring.is-hitting .um-crosshair-outline {
+  transform: rotate(45deg) scale(0.92);
+}
+
+.um-crosshair-dot {
+  position: relative;
+  width: 4px;
+  height: 4px;
+  background: #f9fafb;
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+
+.um-material-badge {
+  margin-top: 6px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  background: rgba(15, 18, 22, 0.85);
+  border: 1px solid rgba(156, 163, 175, 0.4);
+  color: #e5e7eb;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+
+.um-material-badge.is-visible {
+  opacity: 1;
+}
+
+/* Toast banner */
+.um-toast {
+  position: absolute;
+  bottom: 48px;
+  left: 50%;
+  transform: translate(-50%, 8px);
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  background: rgba(15, 18, 22, 0.9);
+  border: 1px solid #f59e0b;
+  color: #fef3c7;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transition: opacity 160ms ease, transform 160ms ease;
+  white-space: nowrap;
+}
+
+.um-toast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.um-toast.accent-amber {
+  border-color: #f59e0b;
+  color: #fef3c7;
+}
+
+.um-toast.accent-green {
+  border-color: #22c55e;
+  color: #dcfce7;
+}
+
+.um-toast.accent-red {
+  border-color: #ef4444;
+  color: #fee2e2;
+}
+
+/* Bottom controls hint */
+.um-controls-hint {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: rgba(229, 231, 235, 0.78);
+  background: rgba(15, 18, 22, 0.62);
+  border: 1px solid rgba(156, 163, 175, 0.22);
+  white-space: nowrap;
+}
+`;
+
+function injectHudStyle(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(HUD_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = HUD_STYLE_ID;
+  style.textContent = HUD_CSS;
+  document.head.appendChild(style);
+}
+
+function getMaterialRingColor(material: VoxelMaterial): string {
+  switch (material) {
+    case VoxelMaterial.Keystone:
+      return '#f59e0b';
+    case VoxelMaterial.Sandstone:
+      return '#d2a872';
+    case VoxelMaterial.Rebar:
+      return '#93c5fd';
+    case VoxelMaterial.Stone:
+      return '#94a3b8';
+    case VoxelMaterial.Bedrock:
+      return '#ef4444';
+    case VoxelMaterial.Concrete:
+      return '#cbd5e1';
+    default:
+      return '#9aa0a6';
+  }
+}
+
+function formatTime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export class HudController {
+  private container: HTMLElement | null;
+  private root: HTMLDivElement | null = null;
+  private seedEl: HTMLElement | null = null;
+  private timerEl: HTMLElement | null = null;
+  private muteEl: HTMLElement | null = null;
+  private collapsedValEl: HTMLElement | null = null;
+  private collapsedBarEl: HTMLElement | null = null;
+  private drilledValEl: HTMLElement | null = null;
+  private goalsListEl: HTMLElement | null = null;
+  private crosshairRingEl: HTMLElement | null = null;
+  private crosshairOutlineEl: HTMLElement | null = null;
+  private ringArcEl: SVGCircleElement | null = null;
+  private materialBadgeEl: HTMLElement | null = null;
+  private toastEl: HTMLElement | null = null;
+
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private currentConfig: LevelConfig | null = null;
+  private muted = false;
+
+  constructor(container?: HTMLElement | null) {
+    this.container =
+      container ?? (typeof document !== 'undefined' ? document.getElementById('hud') : null);
+    if (!this.container) return;
+
+    injectHudStyle();
+    this.buildDom();
+  }
+
+  private buildDom(): void {
+    if (!this.container) return;
+    this.container.innerHTML = '';
+
+    const root = document.createElement('div');
+    root.className = 'um-hud-root is-hidden';
+
+    root.innerHTML = `
+      <div class="um-hud-status">
+        <div class="um-hud-status-row">
+          <span class="um-seed-badge" data-role="seed">ARCH-0000</span>
+          <span class="um-hud-timer" data-role="timer">00:00</span>
+          <span class="um-mute-badge" data-role="mute">[M] SFX</span>
+        </div>
+        <div class="um-bar-block">
+          <div class="um-hud-status-row">
+            <span>Collapsed</span>
+            <span data-role="collapsed-val">0%</span>
+          </div>
+          <div class="um-bar-track">
+            <div class="um-bar-fill" data-role="collapsed-bar"></div>
+          </div>
+        </div>
+        <div class="um-hud-status-row">
+          <span>Drilled</span>
+          <span class="um-drilled-val" data-role="drilled-val">0 / 0</span>
+        </div>
+      </div>
+
+      <div class="um-hud-goals">
+        <div class="um-goals-title">Demolition Objectives</div>
+        <div data-role="goals-list"></div>
+      </div>
+
+      <div class="um-crosshair-wrap">
+        <div class="um-crosshair-ring" data-role="crosshair-ring">
+          <svg class="um-crosshair-svg" viewBox="0 0 50 50" aria-hidden="true">
+            <circle class="um-ring-track" cx="25" cy="25" r="${RING_RADIUS}"></circle>
+            <circle
+              class="um-ring-arc is-ready"
+              data-role="ring-arc"
+              cx="25"
+              cy="25"
+              r="${RING_RADIUS}"
+              stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+              stroke-dashoffset="0"
+            ></circle>
+          </svg>
+          <div class="um-crosshair-outline" data-role="crosshair-outline"></div>
+          <div class="um-crosshair-dot"></div>
+        </div>
+        <div class="um-material-badge" data-role="material-badge"></div>
+      </div>
+
+      <div class="um-toast accent-amber" data-role="toast"></div>
+
+      <div class="um-controls-hint">
+        LMB Drill · RMB/E Burst · R Reset · N Next Seed · ESC Pause
+      </div>
+    `;
+
+    this.container.appendChild(root);
+
+    this.root = root;
+    this.seedEl = root.querySelector('[data-role="seed"]');
+    this.timerEl = root.querySelector('[data-role="timer"]');
+    this.muteEl = root.querySelector('[data-role="mute"]');
+    this.collapsedValEl = root.querySelector('[data-role="collapsed-val"]');
+    this.collapsedBarEl = root.querySelector('[data-role="collapsed-bar"]');
+    this.drilledValEl = root.querySelector('[data-role="drilled-val"]');
+    this.goalsListEl = root.querySelector('[data-role="goals-list"]');
+    this.crosshairRingEl = root.querySelector('[data-role="crosshair-ring"]');
+    this.crosshairOutlineEl = root.querySelector('[data-role="crosshair-outline"]');
+    this.ringArcEl = root.querySelector('[data-role="ring-arc"]');
+    this.materialBadgeEl = root.querySelector('[data-role="material-badge"]');
+    this.toastEl = root.querySelector('[data-role="toast"]');
+
+    this.setMuted(this.muted);
+  }
+
+  setLevel(config: LevelConfig): void {
+    this.currentConfig = config;
+    if (this.seedEl) {
+      this.seedEl.textContent = config.seedCode;
+    }
+
+    const initialGoals: GoalProgress[] = config.goals.map((goal) => ({
+      goal,
+      current: 0,
+      completed: false,
+    }));
+    this.renderGoals(initialGoals);
+  }
+
+  updateTarget(
+    material: VoxelMaterial,
+    isHitting: boolean,
+    burstCooldownRatio: number,
+    burstReady: boolean
+  ): void {
+    const color = getMaterialRingColor(material);
+    if (this.crosshairOutlineEl) {
+      this.crosshairOutlineEl.style.borderColor = color;
+    }
+    if (this.crosshairRingEl) {
+      this.crosshairRingEl.classList.toggle('is-hitting', isHitting);
+    }
+
+    if (this.ringArcEl) {
+      const clamped = Math.max(0, Math.min(1, burstCooldownRatio));
+      // When burstReady is true, fill full ring; otherwise fill proportionally from 0 -> 1.
+      const fill = burstReady ? 1 : clamped;
+      const offset = RING_CIRCUMFERENCE * (1 - fill);
+      this.ringArcEl.style.strokeDashoffset = String(offset);
+      this.ringArcEl.classList.toggle('is-ready', burstReady);
+    }
+
+    if (this.materialBadgeEl) {
+      if (material === VoxelMaterial.Air) {
+        this.materialBadgeEl.classList.remove('is-visible');
+        this.materialBadgeEl.textContent = '';
+      } else {
+        const spec = MATERIALS[material];
+        const suffix = spec && !spec.destructible ? ' [INDESTRUCTIBLE]' : '';
+        this.materialBadgeEl.textContent = `${spec ? spec.name.toUpperCase() : 'UNKNOWN'}${suffix}`;
+        this.materialBadgeEl.style.borderColor = color;
+        this.materialBadgeEl.classList.add('is-visible');
+      }
+    }
+  }
+
+  updateProgress(data: HudProgressData): void {
+    const pct = Math.max(0, Math.min(100, Math.round(data.collapsedRatio * 100)));
+    if (this.collapsedValEl) {
+      this.collapsedValEl.textContent = `${pct}%`;
+    }
+    if (this.collapsedBarEl) {
+      this.collapsedBarEl.style.width = `${pct}%`;
+    }
+
+    if (this.drilledValEl) {
+      const budget = Math.max(0, Math.round(data.drillBudget));
+      const drilled = Math.max(0, Math.round(data.drilledCount));
+      this.drilledValEl.textContent = budget > 0 ? `${drilled} / ${budget}` : `${drilled}`;
+      this.drilledValEl.classList.toggle('is-over', budget > 0 && drilled > budget);
+      this.drilledValEl.classList.toggle(
+        'is-warn',
+        budget > 0 && drilled <= budget && drilled >= budget * 0.8
+      );
+    }
+
+    if (this.timerEl) {
+      this.timerEl.textContent = formatTime(data.elapsedSeconds);
+    }
+
+    this.renderGoals(data.goals);
+  }
+
+  private renderGoals(goals: GoalProgress[]): void {
+    if (!this.goalsListEl) return;
+
+    const fragment = document.createDocumentFragment();
+    for (const entry of goals) {
+      const row = document.createElement('div');
+      row.className = `um-goal-item${entry.completed ? ' is-done' : ''}`;
+
+      const left = document.createElement('div');
+      left.className = 'um-goal-left';
+
+      const stars = document.createElement('span');
+      stars.className = 'um-goal-stars';
+      stars.textContent = '★'.repeat(entry.goal.star);
+
+      const label = document.createElement('span');
+      label.className = 'um-goal-label';
+      label.textContent = entry.goal.label;
+      label.title = entry.goal.label;
+
+      left.appendChild(stars);
+      left.appendChild(label);
+
+      const count = document.createElement('span');
+      count.className = 'um-goal-count';
+      const unit = entry.goal.unit ?? '';
+      const cur = Math.round(entry.current);
+      const tgt = Math.round(entry.goal.target);
+      count.textContent = `${cur}/${tgt}${unit}`;
+
+      row.appendChild(left);
+      row.appendChild(count);
+      fragment.appendChild(row);
+    }
+
+    this.goalsListEl.innerHTML = '';
+    this.goalsListEl.appendChild(fragment);
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (!this.muteEl) return;
+    this.muteEl.classList.toggle('is-muted', muted);
+    this.muteEl.textContent = muted ? '[M] MUTE' : '[M] SFX';
+  }
+
+  showToast(text: string, accent: ToastAccent = 'amber'): void {
+    if (!this.toastEl) return;
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+
+    this.toastEl.textContent = text;
+    this.toastEl.className = `um-toast accent-${accent} is-visible`;
+
+    this.toastTimer = setTimeout(() => {
+      this.toastEl?.classList.remove('is-visible');
+      this.toastTimer = null;
+    }, 2600);
+  }
+
+  setVisible(visible: boolean): void {
+    if (!this.root) return;
+    this.root.classList.toggle('is-hidden', !visible);
+  }
+
+  dispose(): void {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (this.container) {
+      this.container.innerHTML = '';
+    }
+    this.root = null;
+    this.currentConfig = null;
+  }
+}
