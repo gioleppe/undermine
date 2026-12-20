@@ -1,0 +1,641 @@
+import * as THREE from 'three';
+import {
+  MATERIALS,
+  VoxelMaterial,
+  gameEvents,
+  getSettings,
+  parseSeedCode,
+  updateSettings,
+  type ArchetypeId,
+  type VoxBinModuleData,
+} from '../core';
+import { loadVoxBinCatalog, VoxelChunkMeshManager, VoxelGrid } from '../voxel';
+import { DetachmentSystem, RapierPhysicsWorld } from '../physics';
+import { generateLevel, type GeneratedLevel } from '../procgen';
+import { DrillActions, DrillViewmodel, FpsController } from '../player';
+import { CameraShake, ParticleSystem, SparkSystem } from '../fx';
+import { AudioManager } from '../audio';
+import {
+  HudController,
+  OverlayController,
+  generateRandomSeedCode,
+  getSeedFromUrl,
+  setSeedInUrl,
+} from '../ui';
+import { LevelSession } from './levelSession';
+import { createSceneSetup, type SceneSetup } from './sceneSetup';
+
+export interface UndermineDebugApi {
+  getState: () => {
+    ready: boolean;
+    seedCode: string;
+    archetype: ArchetypeId;
+    overlayMode: string;
+    isLocked: boolean;
+    drillLoaded: boolean;
+    solidVoxels: number;
+    drilledCount: number;
+    collapsedRatio: number;
+    activeDebris: number;
+    activeTelegraphs: number;
+    stars: number;
+    cleared: boolean;
+  };
+  startPlay: () => void;
+  loadSeed: (seedCode: string) => void;
+  triggerTestDrill: (steps?: number) => { broken: number; detached: number };
+  triggerTestBurst: () => { broken: number };
+  triggerUndercutCollapse: () => { detachedClusters: number; activeDebris: number };
+}
+
+declare global {
+  interface Window {
+    __UNDERMINE__?: UndermineDebugApi;
+  }
+}
+
+export class GameEngine {
+  private readonly canvasContainer: HTMLElement;
+  private readonly hudContainer: HTMLElement;
+  private readonly overlayContainer: HTMLElement;
+
+  private sceneSetup!: SceneSetup;
+  private meshManager!: VoxelChunkMeshManager;
+  private physicsWorld!: RapierPhysicsWorld;
+  private detachment!: DetachmentSystem;
+  private fpsController!: FpsController;
+  private drillViewmodel!: DrillViewmodel;
+  private drillActions!: DrillActions;
+  private particles!: ParticleSystem;
+  private sparks!: SparkSystem;
+  private cameraShake!: CameraShake;
+  private audio!: AudioManager;
+  private hud!: HudController;
+  private overlay!: OverlayController;
+
+  private modules: Record<string, VoxBinModuleData> = {};
+  private currentGrid: VoxelGrid | null = null;
+  private currentLevel: GeneratedLevel | null = null;
+  private session: LevelSession | null = null;
+
+  private ready = false;
+  private disposed = false;
+  private rafId = 0;
+  private lastTimestamp = 0;
+
+  // Input state
+  private lmbDown = false;
+  private rmbPressed = false;
+  private burstKeyPressed = false;
+  private voxelsBrokenThisFrame = false;
+  private burstFlash = 0;
+  private hudUpdateAccum = 0;
+
+  private readonly unsubscribers: Array<() => void> = [];
+
+  constructor(
+    canvasContainer: HTMLElement,
+    hudContainer: HTMLElement,
+    overlayContainer: HTMLElement
+  ) {
+    this.canvasContainer = canvasContainer;
+    this.hudContainer = hudContainer;
+    this.overlayContainer = overlayContainer;
+  }
+
+  async init(): Promise<void> {
+    this.sceneSetup = createSceneSetup(this.canvasContainer);
+
+    this.meshManager = new VoxelChunkMeshManager();
+    this.sceneSetup.scene.add(this.meshManager.group);
+
+    this.physicsWorld = new RapierPhysicsWorld();
+    this.detachment = new DetachmentSystem(this.sceneSetup.scene, this.physicsWorld);
+
+    this.fpsController = new FpsController(this.sceneSetup.camera, this.sceneSetup.renderer.domElement);
+    this.drillViewmodel = new DrillViewmodel(this.sceneSetup.camera);
+    this.drillActions = new DrillActions();
+
+    this.particles = new ParticleSystem();
+    this.sparks = new SparkSystem();
+    this.cameraShake = new CameraShake();
+    this.sceneSetup.scene.add(this.particles.group);
+    this.sceneSetup.scene.add(this.sparks.group);
+
+    this.audio = new AudioManager();
+    this.hud = new HudController(this.hudContainer);
+    this.overlay = new OverlayController(
+      {
+        onResume: () => this.resumePlay(),
+        onStartSeed: (seedCode) => {
+          this.audio.unlock();
+          this.audio.playUiClick();
+          this.loadSeed(seedCode, true);
+        },
+        onRetrySeed: () => {
+          this.audio.unlock();
+          this.audio.playUiClick();
+          if (this.currentLevel) {
+            this.loadSeed(this.currentLevel.config.seedCode, true);
+          }
+        },
+        onNextSeed: (archetype) => {
+          this.audio.unlock();
+          this.audio.playUiClick();
+          const nextArch = archetype ?? this.currentLevel?.config.archetype;
+          this.loadSeed(generateRandomSeedCode(nextArch), true);
+        },
+        onToggleMute: () => {
+          this.audio.unlock();
+          const muted = this.audio.toggleMute();
+          this.hud.setMuted(muted);
+          this.overlay.syncSettings(getSettings());
+        },
+        onToggleKnockback: () => {
+          this.audio.unlock();
+          this.audio.playUiClick();
+          const current = getSettings();
+          const updated = updateSettings({ rubbleKnockback: !current.rubbleKnockback });
+          this.overlay.syncSettings(updated);
+        },
+      },
+      this.overlayContainer
+    );
+
+    const settings = getSettings();
+    this.hud.setMuted(settings.muted);
+    this.overlay.syncSettings(settings);
+
+    // Load voxel catalog, Rapier WASM, and drill CAD GLBs in parallel
+    const [catalogResult] = await Promise.all([
+      loadVoxBinCatalog('./voxels'),
+      this.physicsWorld.init(),
+      this.drillViewmodel.load('./models').catch((err) => {
+        console.warn('Drill viewmodel load warning:', err);
+      }),
+    ]);
+
+    this.modules = catalogResult.modules;
+
+    this.bindEvents();
+    this.bindInput();
+
+    // Load initial seed from URL or default ARCH-4821
+    const urlSeed = getSeedFromUrl();
+    const initialSeed = urlSeed ? parseSeedCode(urlSeed).normalized : 'ARCH-4821';
+    this.loadSeed(initialSeed, false);
+    this.overlay.showStart(initialSeed, parseSeedCode(initialSeed).archetype);
+    this.hud.setVisible(false);
+
+    this.ready = true;
+    this.exposeDebugApi();
+
+    this.lastTimestamp = performance.now();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private bindEvents(): void {
+    this.unsubscribers.push(
+      gameEvents.on('voxel:damaged', (ev) => {
+        const spec = MATERIALS[ev.material];
+        this.particles.spawnVoxelChips(ev.worldPos, ev.material, 2, 0.7);
+        if (spec.sparks) {
+          this.sparks.spawnSparks(ev.worldPos, [0, 1, 0], 6, 0xffe48a);
+        }
+        this.audio.playMaterialChip(ev.material);
+      }),
+      gameEvents.on('voxel:broken', (ev) => {
+        const spec = MATERIALS[ev.material];
+        this.particles.spawnVoxelChips(ev.worldPos, ev.material, 5, 1.0);
+        this.particles.spawnDustPuff(ev.worldPos, spec.colorHex, 2, 0.7);
+        if (spec.sparks) {
+          this.sparks.spawnSparks(ev.worldPos, [0, 1, 0], 10, 0xfff0aa);
+        }
+        if (ev.byPlayer) {
+          this.session?.onVoxelBrokenByPlayer();
+          this.voxelsBrokenThisFrame = true;
+        }
+      }),
+      gameEvents.on('drill:burst', (ev) => {
+        this.burstFlash = 1.0;
+        this.cameraShake.addTrauma(0.55);
+        this.audio.playBurstBlast();
+        this.particles.spawnDustPuff(ev.worldPos, 0xc9bca4, 10, 1.4);
+        this.sparks.spawnSparks(ev.worldPos, ev.direction, 18, 0xffb347);
+      }),
+      gameEvents.on('physics:stress', (ev) => {
+        this.audio.playStressCreak();
+        this.particles.spawnDustPuff(ev.worldCenter, 0xd4b483, 8, 1.2);
+        this.cameraShake.addTrauma(0.22);
+        this.hud.showToast('STRUCTURAL STRESS DETECTED', 'amber');
+      }),
+      gameEvents.on('physics:detached', (ev) => {
+        const massRatio = Math.min(1, ev.voxelCount / 600);
+        this.audio.playCollapseThud(massRatio);
+        this.particles.spawnCollapseDust(ev.worldCenter, Math.min(28, 6 + Math.floor(ev.voxelCount / 30)));
+        this.cameraShake.addTrauma(0.35 + massRatio * 0.55);
+        if (ev.voxelCount >= 40) {
+          this.cameraShake.triggerHitstop(0.04);
+        }
+        if (ev.voxelCount >= 250) {
+          this.hud.showToast(`MASSIVE COLLAPSE: ${ev.voxelCount.toLocaleString()} VOXELS`, 'amber');
+        }
+        this.session?.onDetachment(ev);
+      }),
+      gameEvents.on('physics:shatter', (ev) => {
+        this.audio.playRubbleImpact(ev.intensity);
+        this.particles.spawnVoxelChips(ev.worldPos, ev.material, Math.min(18, ev.pieceCount * 3), 1.3);
+        this.particles.spawnCollapseDust(ev.worldPos, 8);
+        this.cameraShake.addTrauma(Math.min(0.4, ev.intensity * 0.25));
+      }),
+      gameEvents.on('level:cleared', (ev) => {
+        this.audio.playLevelClear();
+        this.hud.showToast(`STRUCTURE DEMOLISHED — ${ev.stars}★`, 'green');
+        this.fpsController.exitPointerLock();
+        const stats = this.session?.getVictoryStats();
+        if (stats) {
+          this.overlay.showVictory(stats);
+        }
+      }),
+      gameEvents.on('audio:mute', (ev) => {
+        this.hud.setMuted(ev.muted);
+      })
+    );
+  }
+
+  private bindInput(): void {
+    const dom = this.sceneSetup.renderer.domElement;
+
+    const onMouseDown = (e: MouseEvent): void => {
+      this.audio.unlock();
+      if (this.overlay.getMode() !== 'hidden') return;
+      if (!this.fpsController.isLocked) {
+        this.fpsController.requestPointerLock();
+        return;
+      }
+      if (e.button === 0) {
+        this.lmbDown = true;
+      } else if (e.button === 2) {
+        this.rmbPressed = true;
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent): void => {
+      if (e.button === 0) {
+        this.lmbDown = false;
+      }
+    };
+
+    const onContextMenu = (e: MouseEvent): void => {
+      e.preventDefault();
+    };
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      // Ignore shortcuts while typing in the seed input box
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (e.code === 'KeyM') {
+        this.audio.unlock();
+        const muted = this.audio.toggleMute();
+        this.hud.setMuted(muted);
+        this.overlay.syncSettings(getSettings());
+        return;
+      }
+
+      if (e.code === 'KeyR' && this.currentLevel) {
+        this.audio.unlock();
+        this.audio.playUiClick();
+        const playNow = this.overlay.getMode() === 'hidden';
+        this.loadSeed(this.currentLevel.config.seedCode, playNow);
+        return;
+      }
+
+      if (e.code === 'KeyN') {
+        this.audio.unlock();
+        this.audio.playUiClick();
+        const playNow = this.overlay.getMode() === 'hidden';
+        this.loadSeed(generateRandomSeedCode(this.currentLevel?.config.archetype), playNow);
+        return;
+      }
+
+      if (e.code === 'KeyE' && this.overlay.getMode() === 'hidden') {
+        this.burstKeyPressed = true;
+      }
+    };
+
+    const onPointerLockChange = (): void => {
+      const locked = document.pointerLockElement === dom;
+      if (!locked) {
+        this.lmbDown = false;
+        this.audio.setDrillState(false, false, VoxelMaterial.Air);
+        if (this.overlay.getMode() === 'hidden' && this.currentLevel) {
+          this.overlay.showPause(
+            this.currentLevel.config.seedCode,
+            this.currentLevel.config.archetype
+          );
+          this.hud.setVisible(false);
+        }
+      } else {
+        this.overlay.hide();
+        this.hud.setVisible(true);
+      }
+    };
+
+    dom.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
+    dom.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerlockchange', onPointerLockChange);
+
+    this.unsubscribers.push(() => {
+      dom.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+      dom.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+    });
+  }
+
+  loadSeed(seedCode: string, enterPlay: boolean): void {
+    const generated = generateLevel(seedCode, this.modules);
+    this.currentLevel = generated;
+    this.currentGrid = generated.grid;
+
+    setSeedInUrl(generated.config.seedCode);
+
+    // Reset physics, FX, and mesher
+    this.detachment.reset(this.currentGrid);
+    this.particles.clear();
+    this.sparks.clear();
+    this.cameraShake.reset();
+    this.drillActions.resetCooldown();
+    this.lmbDown = false;
+    this.rmbPressed = false;
+    this.burstKeyPressed = false;
+
+    this.meshManager.rebuildAll(this.currentGrid);
+    this.physicsWorld.syncTerrainColliders(this.currentGrid, true);
+
+    // Position player at spawn facing the center of the structure
+    const lookTarget: [number, number, number] = [0, Math.min(3.0, generated.grid.height * 0.15 * 0.4), 0];
+    this.fpsController.setPosition(generated.playerSpawn, lookTarget);
+
+    this.session = new LevelSession(generated);
+    this.hud.setLevel(generated.config);
+    this.hud.updateProgress(this.session.getHudProgress());
+
+    gameEvents.emit('level:loaded', { config: generated.config });
+
+    if (enterPlay) {
+      this.resumePlay();
+    }
+  }
+
+  resumePlay(): void {
+    this.audio.unlock();
+    if (this.session?.cleared) {
+      this.session.sandboxContinue = true;
+    }
+    this.overlay.hide();
+    this.hud.setVisible(true);
+    this.fpsController.requestPointerLock();
+  }
+
+  private loop = (timestamp: number): void => {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    const rawDt = Math.min(0.05, Math.max(0.001, (timestamp - this.lastTimestamp) / 1000));
+    this.lastTimestamp = timestamp;
+
+    const shake = this.cameraShake.update(rawDt);
+    const dt = shake.hitstopActive ? rawDt * 0.08 : rawDt;
+
+    const isPlaying = this.overlay.getMode() === 'hidden';
+    const controlsActive = isPlaying && this.fpsController.isLocked;
+
+    // 1. Update player controller
+    this.fpsController.update(dt, this.currentGrid, controlsActive, {
+      offsetX: shake.offsetX,
+      offsetY: shake.offsetY,
+      roll: shake.roll,
+    });
+
+    // Optional rubble knockback
+    if (controlsActive && getSettings().rubbleKnockback) {
+      const p = this.fpsController.getPosition();
+      const kb = this.detachment.getKnockbackAt([p.x, p.y, p.z], 0.75);
+      if (kb[0] !== 0 || kb[1] !== 0 || kb[2] !== 0) {
+        this.fpsController.applyKnockback(kb);
+      }
+    }
+
+    // 2. Drill actions (only when playing & locked)
+    let isDrilling = false;
+    let isHitting = false;
+    let hitMaterial = VoxelMaterial.Air;
+
+    if (this.currentGrid) {
+      const eye = this.fpsController.getEyePosition();
+      const dir = this.fpsController.getLookDirection();
+      const eyePos: [number, number, number] = [eye.x, eye.y, eye.z];
+      const lookDir: [number, number, number] = [dir.x, dir.y, dir.z];
+      const drillState = this.drillActions.update(dt, this.currentGrid, eyePos, lookDir, {
+        primaryHeld: controlsActive && this.lmbDown,
+        burstPressed: controlsActive && (this.rmbPressed || this.burstKeyPressed),
+      });
+      this.rmbPressed = false;
+      this.burstKeyPressed = false;
+
+      isDrilling = drillState.isDrilling;
+      isHitting = drillState.isHitting;
+      hitMaterial = drillState.hitMaterial;
+
+      this.cameraShake.setContinuousShake(isHitting ? 0.14 : isDrilling ? 0.04 : 0);
+      this.audio.setDrillState(isDrilling, isHitting, hitMaterial);
+
+      const targetMat = drillState.targetHit ? drillState.targetHit.material : VoxelMaterial.Air;
+      this.hud.updateTarget(
+        targetMat,
+        isHitting,
+        drillState.burstCooldownRatio,
+        drillState.burstReady
+      );
+
+      // Run connectivity & stress check once per frame when player broke voxels
+      if (this.voxelsBrokenThisFrame) {
+        this.voxelsBrokenThisFrame = false;
+        this.detachment.onVoxelsChanged(this.currentGrid);
+      }
+
+      // 3. Step structural detachment & Rapier3D physics
+      if (isPlaying) {
+        const physResult = this.detachment.update(dt, this.currentGrid);
+        if (physResult.newlyCollapsedVoxels > 0 || physResult.newlyDroppedCores > 0) {
+          this.session?.onCollapseProgress(
+            physResult.newlyCollapsedVoxels,
+            physResult.newlyDroppedCores
+          );
+        }
+        this.session?.tick(dt, true);
+      }
+
+      // 4. Rebuild dirty voxel chunks
+      if (this.currentGrid.dirtyChunks.size > 0) {
+        this.meshManager.rebuildDirtyChunks(this.currentGrid);
+      }
+    }
+
+    // 5. Update drill viewmodel & FX
+    this.burstFlash = Math.max(0, this.burstFlash - dt * 4.5);
+    this.drillViewmodel.setState({
+      drilling: isDrilling,
+      hitting: isHitting,
+      hitMaterial,
+      burstFlash: this.burstFlash,
+      moveSpeed: this.fpsController.moveSpeedRatio,
+      lookDeltaX: this.fpsController.lookDeltaX,
+      lookDeltaY: this.fpsController.lookDeltaY,
+    });
+    this.drillViewmodel.update(dt);
+
+    this.particles.update(dt);
+    this.sparks.update(dt);
+
+    // 6. Throttled HUD progress refresh (~12 Hz)
+    this.hudUpdateAccum += rawDt;
+    if (this.hudUpdateAccum >= 0.08 && this.session) {
+      this.hudUpdateAccum = 0;
+      this.hud.updateProgress(this.session.getHudProgress());
+    }
+
+    // 7. Render
+    this.sceneSetup.renderer.render(this.sceneSetup.scene, this.sceneSetup.camera);
+  };
+
+  private exposeDebugApi(): void {
+    window.__UNDERMINE__ = {
+      getState: () => ({
+        ready: this.ready,
+        seedCode: this.currentLevel?.config.seedCode ?? '',
+        archetype: this.currentLevel?.config.archetype ?? 'ARCH',
+        overlayMode: this.overlay.getMode(),
+        isLocked: this.fpsController.isLocked,
+        drillLoaded: this.drillViewmodel.isLoaded,
+        solidVoxels: this.currentGrid?.countSolid() ?? 0,
+        drilledCount: this.session?.drilledCount ?? 0,
+        collapsedRatio: this.session?.collapsedRatio ?? 0,
+        activeDebris: this.detachment.getActiveBodies().length,
+        activeTelegraphs: this.detachment.getActiveTelegraphs().length,
+        stars: this.session?.starsEarned ?? 0,
+        cleared: this.session?.cleared ?? false,
+      }),
+      startPlay: () => {
+        this.overlay.hide();
+        this.hud.setVisible(true);
+      },
+      loadSeed: (seedCode: string) => {
+        this.loadSeed(seedCode, false);
+        this.overlay.hide();
+        this.hud.setVisible(true);
+      },
+      triggerTestDrill: (steps = 6) => {
+        if (!this.currentGrid || !this.currentLevel) return { broken: 0, detached: 0 };
+        const [lx, ly, lz] = this.currentLevel.loadZones[0] ?? [
+          Math.floor(this.currentGrid.width / 2),
+          3,
+          Math.floor(this.currentGrid.depth / 2),
+        ];
+        const worldPos = this.currentGrid.voxelToWorld(lx, ly, lz);
+        let broken = 0;
+        for (let i = 0; i < steps; i++) {
+          const hits = this.currentGrid.carveSphere(worldPos[0], worldPos[1], worldPos[2], 0.42, 120);
+          for (const h of hits) {
+            if (h.broken) {
+              broken++;
+              gameEvents.emit('voxel:broken', {
+                x: h.x,
+                y: h.y,
+                z: h.z,
+                material: h.material,
+                worldPos: h.worldPos,
+                byPlayer: true,
+              });
+            }
+          }
+        }
+        const detached = this.detachment.onVoxelsChanged(this.currentGrid).length;
+        this.meshManager.rebuildDirtyChunks(this.currentGrid);
+        return { broken, detached };
+      },
+      triggerTestBurst: () => {
+        if (!this.currentGrid || !this.currentLevel) return { broken: 0 };
+        const [lx, ly, lz] = this.currentLevel.loadZones[0] ?? [
+          Math.floor(this.currentGrid.width / 2),
+          4,
+          Math.floor(this.currentGrid.depth / 2),
+        ];
+        const worldPos = this.currentGrid.voxelToWorld(lx, ly, lz);
+        const hits = this.currentGrid.carveSphere(worldPos[0], worldPos[1], worldPos[2], 0.65, 260);
+        let broken = 0;
+        for (const h of hits) {
+          if (h.broken) {
+            broken++;
+            gameEvents.emit('voxel:broken', {
+              x: h.x,
+              y: h.y,
+              z: h.z,
+              material: h.material,
+              worldPos: h.worldPos,
+              byPlayer: true,
+            });
+          }
+        }
+        gameEvents.emit('drill:burst', { worldPos, direction: [0, 0, -1], brokenCount: broken });
+        this.detachment.onVoxelsChanged(this.currentGrid);
+        this.meshManager.rebuildDirtyChunks(this.currentGrid);
+        return { broken };
+      },
+      triggerUndercutCollapse: () => {
+        if (!this.currentGrid) return { detachedClusters: 0, activeDebris: 0 };
+        // Slice a horizontal undercut band at y = 2..3 across the structure to trigger immediate detachment
+        for (let y = 2; y <= 3; y++) {
+          for (let z = 0; z < this.currentGrid.depth; z++) {
+            for (let x = 0; x < this.currentGrid.width; x++) {
+              const mat = this.currentGrid.get(x, y, z);
+              if (mat !== VoxelMaterial.Air && mat !== VoxelMaterial.Bedrock) {
+                this.currentGrid.set(x, y, z, VoxelMaterial.Air);
+              }
+            }
+          }
+        }
+        const detached = this.detachment.onVoxelsChanged(this.currentGrid);
+        this.meshManager.rebuildDirtyChunks(this.currentGrid);
+        return {
+          detachedClusters: detached.length,
+          activeDebris: this.detachment.getActiveBodies().length,
+        };
+      },
+    };
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    for (const unsub of this.unsubscribers) unsub();
+    this.unsubscribers.length = 0;
+
+    this.detachment.dispose();
+    this.physicsWorld.dispose();
+    this.meshManager.dispose();
+    this.fpsController.dispose();
+    this.drillViewmodel.dispose();
+    this.particles.dispose();
+    this.sparks.dispose();
+    this.audio.dispose();
+    this.hud.dispose();
+    this.overlay.dispose();
+    this.sceneSetup.dispose();
+  }
+}

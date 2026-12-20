@@ -513,6 +513,8 @@ export class OverlayController {
           <div class="um-section-label">Seed Code</div>
           <div class="um-seed-row">
             <input
+              id="um-seed-input-start"
+              name="seed"
               type="text"
               class="um-seed-input"
               data-role="seed-input"
@@ -582,6 +584,8 @@ export class OverlayController {
           <div class="um-arch-grid">${this.renderArchetypeButtons()}</div>
           <div class="um-seed-row">
             <input
+              id="um-seed-input-pause"
+              name="seed"
               type="text"
               class="um-seed-input"
               data-role="seed-input"

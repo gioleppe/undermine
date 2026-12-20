@@ -603,7 +603,8 @@ export class HudController {
       const unit = entry.goal.unit ?? '';
       const cur = Math.round(entry.current);
       const tgt = Math.round(entry.goal.target);
-      count.textContent = `${cur}/${tgt}${unit}`;
+      const unitSuffix = unit ? (unit === '%' || unit === 's' ? unit : ` ${unit}`) : '';
+      count.textContent = `${cur}/${tgt}${unitSuffix}`;
 
       row.appendChild(left);
       row.appendChild(count);
