@@ -21,6 +21,7 @@ import {
   TouchControls,
   generateRandomSeedCode,
   getSeedFromUrl,
+  pwaController,
   setSeedInUrl,
 } from '../ui';
 import { LevelSession } from './levelSession';
@@ -203,6 +204,10 @@ export class GameEngine {
           this.audio.playUiClick();
           this.loadSeed(generateRandomSeedCode(this.currentLevel?.config.archetype), true);
         },
+        onToggleFullscreen: () => {
+          this.audio.playUiClick();
+          void pwaController.toggleFullscreen(true);
+        },
         onUserGesture: () => {
           this.audio.unlock();
         },
@@ -210,6 +215,16 @@ export class GameEngine {
       this.touchContainer
     );
     this.fpsController.setTouchActive(this.touchControls.isEnabled());
+
+    pwaController.init();
+    const syncFullscreenUi = (): void => {
+      this.touchControls.setFullscreenState(
+        pwaController.isFullscreenSupported(),
+        pwaController.isFullscreen()
+      );
+    };
+    syncFullscreenUi();
+    this.unsubscribers.push(pwaController.subscribe(syncFullscreenUi));
 
     // Load voxel catalog, Rapier WASM, and drill CAD GLBs in parallel
     const [catalogResult] = await Promise.all([
@@ -365,6 +380,12 @@ export class GameEngine {
         return;
       }
 
+      if (e.code === 'KeyF' && pwaController.isFullscreenSupported()) {
+        this.audio.unlock();
+        void pwaController.toggleFullscreen(this.touchControls.isEnabled());
+        return;
+      }
+
       if (e.code === 'KeyE' && this.overlay.getMode() === 'hidden') {
         this.burstKeyPressed = true;
       }
@@ -457,7 +478,11 @@ export class GameEngine {
     this.hud.setVisible(true);
     if (this.touchControls.isEnabled()) {
       this.touchControls.setVisible(true);
-      this.touchControls.tryLockLandscape();
+      if (pwaController.isFullscreenSupported() && !pwaController.isStandalone()) {
+        void pwaController.enterFullscreen(true);
+      } else {
+        this.touchControls.tryLockLandscape();
+      }
     } else {
       this.fpsController.requestPointerLock();
     }

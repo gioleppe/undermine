@@ -20,3 +20,4 @@ export {
   type TouchControlsCallbacks,
   type TouchMoveState,
 } from './touchControls';
+export { PwaController, pwaController } from './pwa';

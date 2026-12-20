@@ -272,6 +272,7 @@ export interface TouchControlsCallbacks {
   onPause: () => void;
   onReset: () => void;
   onNextSeed: () => void;
+  onToggleFullscreen?: () => void;
   onUserGesture: () => void;
 }
 
@@ -374,18 +375,29 @@ export class TouchControls {
       <button type="button" class="um-touch-pill" data-touch-action="pause">PAUSE</button>
       <button type="button" class="um-touch-pill" data-touch-action="reset">RESET</button>
       <button type="button" class="um-touch-pill" data-touch-action="next">NEXT</button>
+      <button type="button" class="um-touch-pill" data-touch-action="fullscreen" style="display:none">FULL</button>
     `;
-    topbar.addEventListener('touchstart', (e) => {
-      const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-touch-action]');
-      if (!target) return;
-      e.preventDefault();
-      e.stopPropagation();
+    const handleTopbarAction = (target: HTMLButtonElement): void => {
       this.callbacks.onUserGesture();
       const action = target.dataset.touchAction;
       if (action === 'pause') this.callbacks.onPause();
       else if (action === 'reset') this.callbacks.onReset();
       else if (action === 'next') this.callbacks.onNextSeed();
+      else if (action === 'fullscreen') this.callbacks.onToggleFullscreen?.();
+    };
+    topbar.addEventListener('touchstart', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-touch-action]');
+      if (!target) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handleTopbarAction(target);
     }, { passive: false });
+    topbar.addEventListener('click', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-touch-action]');
+      if (!target) return;
+      e.stopPropagation();
+      handleTopbarAction(target);
+    });
 
     this.touchLayer.append(this.lookZone, this.joyZone, actions, topbar);
     this.container.innerHTML = '';
@@ -434,6 +446,13 @@ export class TouchControls {
 
   setBurstReady(ready: boolean): void {
     this.burstBtn.classList.toggle('is-cooling', !ready);
+  }
+
+  setFullscreenState(supported: boolean, active: boolean): void {
+    const btn = this.touchLayer.querySelector<HTMLButtonElement>('[data-touch-action="fullscreen"]');
+    if (!btn) return;
+    btn.style.display = supported ? '' : 'none';
+    btn.textContent = active ? 'EXIT' : 'FULL';
   }
 
   tryLockLandscape(): void {

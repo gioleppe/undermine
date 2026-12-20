@@ -8,6 +8,7 @@ import {
   type SaveSettings,
 } from '../core';
 import { generateRandomSeedCode } from './seedControls';
+import { pwaController } from './pwa';
 
 export type OverlayMode = 'hidden' | 'start' | 'pause' | 'victory';
 
@@ -360,6 +361,32 @@ const OVERLAY_CSS = `
   color: #6b7280;
   text-align: center;
 }
+
+.um-install-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.um-btn-install {
+  background: #18222e;
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #e0f2fe;
+}
+
+.um-btn-install:hover {
+  background: #1e2d3d;
+  border-color: #38bdf8;
+}
+
+.um-install-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #bae6fd;
+  padding: 8px 10px;
+  background: rgba(14, 116, 144, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
 `;
 
 function injectOverlayStyle(): void {
@@ -401,6 +428,14 @@ export class OverlayController {
     backdrop.className = 'um-overlay-backdrop is-hidden';
     this.container.appendChild(backdrop);
     this.backdrop = backdrop;
+
+    pwaController.subscribe(() => {
+      if (this.mode === 'start') {
+        this.renderStart();
+      } else if (this.mode === 'pause') {
+        this.renderPause();
+      }
+    });
   }
 
   getMode(): OverlayMode {
@@ -476,6 +511,16 @@ export class OverlayController {
   private renderSettingsToggles(): string {
     const audioOn = !this.settings.muted;
     const kbOn = this.settings.rubbleKnockback;
+    const fsSupported = pwaController.isFullscreenSupported();
+    const fsOn = pwaController.isFullscreen();
+    const fsButton = fsSupported
+      ? `
+        <button type="button" class="um-toggle-btn${fsOn ? ' is-on' : ''}" data-action="toggle-fullscreen">
+          <span>Fullscreen</span>
+          <span class="um-toggle-state">${fsOn ? 'ON' : 'OFF'}</span>
+        </button>
+      `
+      : '';
     return `
       <div class="um-settings-row">
         <button type="button" class="um-toggle-btn${audioOn ? ' is-on' : ''}" data-action="toggle-mute">
@@ -486,6 +531,23 @@ export class OverlayController {
           <span>Rubble Knockback</span>
           <span class="um-toggle-state">${kbOn ? 'ON' : 'OFF'}</span>
         </button>
+        ${fsButton}
+      </div>
+    `;
+  }
+
+  private renderInstallControl(): string {
+    const canInstall = pwaController.canPromptInstall();
+    const canIos = pwaController.canShowIosInstallHint();
+    if (!canInstall && !canIos) return '';
+    return `
+      <div class="um-install-row">
+        <button type="button" class="um-btn um-btn-install" data-action="install-app">
+          ${canInstall ? 'Install App on Device' : 'Add to Home Screen'}
+        </button>
+        <div class="um-install-hint" data-role="ios-install-hint" style="display:none">
+          In Safari, tap the <strong>Share</strong> button and choose <strong>Add to Home Screen</strong> to install UNDERMINE fullscreen.
+        </div>
       </div>
     `;
   }
@@ -535,8 +597,10 @@ export class OverlayController {
           Start Demolition
         </button>
 
+        ${this.renderInstallControl()}
+
         <div class="um-footer-note">
-          WASD Move · Mouse Look · LMB Drill · RMB/E Burst · M Mute
+          WASD Move · Mouse Look · LMB Drill · RMB/E Burst · F Fullscreen · M Mute
         </div>
       </div>
     `;
@@ -619,6 +683,8 @@ export class OverlayController {
           <div class="um-section-label">Settings</div>
           ${this.renderSettingsToggles()}
         </div>
+
+        ${this.renderInstallControl()}
       </div>
     `;
 
@@ -747,6 +813,24 @@ export class OverlayController {
     this.backdrop
       .querySelector('[data-action="toggle-knockback"]')
       ?.addEventListener('click', () => this.callbacks.onToggleKnockback());
+
+    this.backdrop
+      .querySelector('[data-action="toggle-fullscreen"]')
+      ?.addEventListener('click', () => {
+        void pwaController.toggleFullscreen(true);
+      });
+
+    this.backdrop
+      .querySelector('[data-action="install-app"]')
+      ?.addEventListener('click', async () => {
+        const result = await pwaController.promptInstall();
+        if (result === 'ios-hint') {
+          const hint = this.backdrop?.querySelector<HTMLElement>('[data-role="ios-install-hint"]');
+          if (hint) {
+            hint.style.display = hint.style.display === 'none' ? 'block' : 'none';
+          }
+        }
+      });
 
     seedInput?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
