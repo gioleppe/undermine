@@ -15,27 +15,46 @@ export interface SpritePlayOptions {
 
 type LoopKey = 'quarry_wind' | 'music_groove' | 'drill_idle' | 'drill_load';
 
+function pickAudioExtension(): '.ogg' | '.mp3' {
+  try {
+    if (typeof document !== 'undefined') {
+      const a = document.createElement('audio');
+      const canOgg = a.canPlayType('audio/ogg; codecs="vorbis"');
+      if (canOgg === 'probably' || canOgg === 'maybe') {
+        return '.ogg';
+      }
+      return '.mp3';
+    }
+  } catch {
+    // Fallback below
+  }
+  return '.ogg';
+}
+
+const AUDIO_EXT = pickAudioExtension();
+
 const LOOP_FILES: Record<LoopKey, string> = {
-  quarry_wind: './audio/quarry_wind.ogg',
-  music_groove: './audio/music_groove.ogg',
-  drill_idle: './audio/drill_idle.ogg',
-  drill_load: './audio/drill_load.ogg',
+  quarry_wind: `./audio/quarry_wind${AUDIO_EXT}`,
+  music_groove: `./audio/music_groove${AUDIO_EXT}`,
+  drill_idle: `./audio/drill_idle${AUDIO_EXT}`,
+  drill_load: `./audio/drill_load${AUDIO_EXT}`,
 };
 
 const LOOP_BASE_GAIN: Record<LoopKey, number> = {
-  quarry_wind: 0.24,
-  music_groove: 0.16,
-  drill_idle: 0.1,
+  quarry_wind: 0.65,
+  music_groove: 0.72,
+  drill_idle: 0.22,
   drill_load: 0.0,
 };
 
 const SFX_MANIFEST_URL = './audio/sfx_bank.json';
-const SFX_BANK_URL = './audio/sfx_bank.ogg';
+const SFX_BANK_URL = `./audio/sfx_bank${AUDIO_EXT}`;
 const CHIP_THROTTLE_MS = 55;
 
 export class AudioManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private loopGains: Partial<Record<LoopKey, GainNode>> = {};
   private loopBuffers: Partial<Record<LoopKey, AudioBuffer>> = {};
   private loopSources: Partial<Record<LoopKey, AudioBufferSourceNode>> = {};
@@ -43,6 +62,8 @@ export class AudioManager {
 
   private sfxManifest: AudioSpriteManifest | null = null;
   private sfxBuffer: AudioBuffer | null = null;
+  private rawBuffers = new Map<string, ArrayBuffer>();
+  private prefetchPromise: Promise<void> | null = null;
 
   private loadPromise: Promise<void> | null = null;
   private muted: boolean;
@@ -55,13 +76,46 @@ export class AudioManager {
 
   constructor(initialMuted?: boolean) {
     this.muted = initialMuted ?? getSettings().muted;
+    // Start fetching audio bytes immediately so first user gesture decodes with minimal latency
+    this.prefetchPromise = this.prefetchAll();
+  }
+
+  private async prefetchAll(): Promise<void> {
+    const urls = [
+      SFX_BANK_URL,
+      LOOP_FILES.quarry_wind,
+      LOOP_FILES.music_groove,
+      LOOP_FILES.drill_idle,
+      LOOP_FILES.drill_load,
+    ];
+    const tasks: Promise<void>[] = [
+      fetch(SFX_MANIFEST_URL)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          if (json && !this.disposed) {
+            this.sfxManifest = json as AudioSpriteManifest;
+          }
+        })
+        .catch(() => {}),
+      ...urls.map((url) =>
+        fetch(url)
+          .then((r) => (r.ok ? r.arrayBuffer() : null))
+          .then((buf) => {
+            if (buf && !this.disposed) {
+              this.rawBuffers.set(url, buf);
+            }
+          })
+          .catch(() => {})
+      ),
+    ];
+    await Promise.allSettled(tasks);
   }
 
   /**
-   * Lazily creates and resumes the Web Audio context and begins loading
+   * Lazily creates and resumes the Web Audio context and begins decoding
    * all audio assets. Safe to call multiple times from user gestures.
    */
-  async unlock(): Promise<void> {
+  unlock(): void {
     if (this.disposed) return;
 
     if (!this.ctx) {
@@ -81,26 +135,40 @@ export class AudioManager {
       }
     }
 
+    // Call resume() synchronously inside the user gesture handler
     if (this.ctx.state === 'suspended') {
-      try {
-        await this.ctx.resume();
-      } catch {
-        // Browsers may reject resume outside a direct user gesture; will retry next gesture.
-      }
+      this.ctx.resume().catch(() => {
+        // Will retry on next user gesture
+      });
     }
 
     if (!this.loadPromise) {
-      this.loadPromise = this.loadAssets();
+      this.loadPromise = this.loadAssets().then(() => {
+        this.applyDrillState();
+      });
+    } else {
+      // Ensure loops are started if buffers already decoded
+      this.startLoop('quarry_wind');
+      this.startLoop('music_groove');
+      this.startLoop('drill_idle');
+      this.startLoop('drill_load');
+      this.applyDrillState();
     }
-    await this.loadPromise;
-
-    this.applyDrillState();
   }
 
   private buildGraph(ctx: AudioContext): void {
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -8;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 6;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.15;
+    compressor.connect(ctx.destination);
+    this.compressor = compressor;
+
     const masterGain = ctx.createGain();
     masterGain.gain.value = this.muted ? 0 : 1;
-    masterGain.connect(ctx.destination);
+    masterGain.connect(compressor);
     this.masterGain = masterGain;
 
     const windGain = ctx.createGain();
@@ -133,6 +201,10 @@ export class AudioManager {
 
   private async loadAssets(): Promise<void> {
     if (!this.ctx || this.disposed) return;
+    if (this.prefetchPromise) {
+      await this.prefetchPromise;
+    }
+    if (!this.ctx || this.disposed) return;
 
     const tasks: Promise<void>[] = [
       this.loadSpriteManifestAndBank(),
@@ -146,16 +218,18 @@ export class AudioManager {
   }
 
   private async loadSpriteManifestAndBank(): Promise<void> {
-    try {
-      const res = await fetch(SFX_MANIFEST_URL);
-      if (!res.ok) {
-        console.warn(`[AudioManager] Missing sprite manifest (${res.status}): ${SFX_MANIFEST_URL}`);
+    if (!this.sfxManifest) {
+      try {
+        const res = await fetch(SFX_MANIFEST_URL);
+        if (!res.ok) {
+          console.warn(`[AudioManager] Missing sprite manifest (${res.status}): ${SFX_MANIFEST_URL}`);
+          return;
+        }
+        this.sfxManifest = (await res.json()) as AudioSpriteManifest;
+      } catch (err) {
+        console.warn('[AudioManager] Failed to load sprite manifest:', err);
         return;
       }
-      this.sfxManifest = (await res.json()) as AudioSpriteManifest;
-    } catch (err) {
-      console.warn('[AudioManager] Failed to load sprite manifest:', err);
-      return;
     }
 
     const buffer = await this.fetchAndDecode(SFX_BANK_URL);
@@ -174,14 +248,20 @@ export class AudioManager {
   private async fetchAndDecode(url: string): Promise<AudioBuffer | null> {
     if (!this.ctx || this.disposed) return null;
     try {
-      const res = await fetch(url);
-      if (!res.ok) {
-        console.warn(`[AudioManager] Failed to fetch audio (${res.status}): ${url}`);
-        return null;
+      let arrayBuffer = this.rawBuffers.get(url);
+      if (arrayBuffer) {
+        this.rawBuffers.delete(url);
+      } else {
+        const res = await fetch(url);
+        if (!res.ok) {
+          console.warn(`[AudioManager] Failed to fetch audio (${res.status}): ${url}`);
+          return null;
+        }
+        arrayBuffer = await res.arrayBuffer();
       }
-      const arrayBuffer = await res.arrayBuffer();
       if (this.disposed || !this.ctx) return null;
-      return await this.ctx.decodeAudioData(arrayBuffer);
+      // Slice so decodeAudioData never detaches a shared buffer
+      return await this.ctx.decodeAudioData(arrayBuffer.slice(0));
     } catch (err) {
       console.warn(`[AudioManager] Failed to decode audio: ${url}`, err);
       return null;
@@ -234,7 +314,7 @@ export class AudioManager {
     const pitch = spec.audioPitch || 1.0;
     const hardness = Math.max(0, Math.min(1, spec.hardness || 0.5));
 
-    let targetIdle = 0.09;
+    let targetIdle = 0.22;
     let targetLoad = 0.0;
     let targetRate = 1.0;
     let targetIdleRate = 1.0;
@@ -243,8 +323,8 @@ export class AudioManager {
     let filterType: BiquadFilterType = 'lowpass';
 
     if (this.lastDrilling && this.lastHitting) {
-      targetIdle = 0.05;
-      targetLoad = 0.44 + hardness * 0.1;
+      targetIdle = 0.12;
+      targetLoad = 0.78 + hardness * 0.16;
       targetRate = 0.78 + pitch * 0.42;
       targetIdleRate = 1.18;
 
@@ -275,8 +355,8 @@ export class AudioManager {
         targetQ = 1.8;
       }
     } else if (this.lastDrilling) {
-      targetIdle = 0.22;
-      targetLoad = 0.14;
+      targetIdle = 0.42;
+      targetLoad = 0.28;
       targetRate = 1.08;
       targetIdleRate = 1.28;
       targetCutoff = 2200;
@@ -305,13 +385,15 @@ export class AudioManager {
 
   playSprite(name: string, options: SpritePlayOptions = {}): void {
     if (this.disposed || this.muted || !this.ctx || !this.masterGain) return;
-    if (this.ctx.state !== 'running') return;
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
     if (!this.sfxBuffer || !this.sfxManifest) return;
 
     const entry = this.sfxManifest.sprites[name];
     if (!entry) return;
 
-    const volume = Math.max(0, options.volume ?? 0.8);
+    const volume = Math.max(0, options.volume ?? 0.95);
     const basePitch = options.pitch ?? 1.0;
     const jitter = options.pitchJitter ?? 0;
     const pitch = Math.max(0.25, basePitch + (Math.random() * 2 - 1) * jitter);

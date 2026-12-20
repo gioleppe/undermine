@@ -18,6 +18,7 @@ import { AudioManager } from '../audio';
 import {
   HudController,
   OverlayController,
+  TouchControls,
   generateRandomSeedCode,
   getSeedFromUrl,
   setSeedInUrl,
@@ -58,6 +59,7 @@ export class GameEngine {
   private readonly canvasContainer: HTMLElement;
   private readonly hudContainer: HTMLElement;
   private readonly overlayContainer: HTMLElement;
+  private readonly touchContainer: HTMLElement | null;
 
   private sceneSetup!: SceneSetup;
   private meshManager!: VoxelChunkMeshManager;
@@ -72,6 +74,7 @@ export class GameEngine {
   private audio!: AudioManager;
   private hud!: HudController;
   private overlay!: OverlayController;
+  private touchControls!: TouchControls;
 
   private modules: Record<string, VoxBinModuleData> = {};
   private currentGrid: VoxelGrid | null = null;
@@ -96,11 +99,13 @@ export class GameEngine {
   constructor(
     canvasContainer: HTMLElement,
     hudContainer: HTMLElement,
-    overlayContainer: HTMLElement
+    overlayContainer: HTMLElement,
+    touchContainer?: HTMLElement | null
   ) {
     this.canvasContainer = canvasContainer;
     this.hudContainer = hudContainer;
     this.overlayContainer = overlayContainer;
+    this.touchContainer = touchContainer ?? null;
   }
 
   async init(): Promise<void> {
@@ -165,6 +170,46 @@ export class GameEngine {
     const settings = getSettings();
     this.hud.setMuted(settings.muted);
     this.overlay.syncSettings(settings);
+
+    this.touchControls = new TouchControls(
+      {
+        onLookDelta: (dx, dy) => {
+          this.fpsController.addTouchLookDelta(dx, dy);
+        },
+        onJump: () => {
+          this.fpsController.queueJump();
+        },
+        onBurst: () => {
+          this.burstKeyPressed = true;
+        },
+        onPause: () => {
+          this.audio.playUiClick();
+          if (this.currentLevel) {
+            this.touchControls.setVisible(false);
+            this.hud.setVisible(false);
+            this.overlay.showPause(
+              this.currentLevel.config.seedCode,
+              this.currentLevel.config.archetype
+            );
+          }
+        },
+        onReset: () => {
+          this.audio.playUiClick();
+          if (this.currentLevel) {
+            this.loadSeed(this.currentLevel.config.seedCode, true);
+          }
+        },
+        onNextSeed: () => {
+          this.audio.playUiClick();
+          this.loadSeed(generateRandomSeedCode(this.currentLevel?.config.archetype), true);
+        },
+        onUserGesture: () => {
+          this.audio.unlock();
+        },
+      },
+      this.touchContainer
+    );
+    this.fpsController.setTouchActive(this.touchControls.isEnabled());
 
     // Load voxel catalog, Rapier WASM, and drill CAD GLBs in parallel
     const [catalogResult] = await Promise.all([
@@ -251,6 +296,7 @@ export class GameEngine {
       gameEvents.on('level:cleared', (ev) => {
         this.audio.playLevelClear();
         this.hud.showToast(`STRUCTURE DEMOLISHED — ${ev.stars}★`, 'green');
+        this.touchControls.setVisible(false);
         this.fpsController.exitPointerLock();
         const stats = this.session?.getVictoryStats();
         if (stats) {
@@ -342,6 +388,13 @@ export class GameEngine {
       }
     };
 
+    const unlockOnGesture = (): void => {
+      this.audio.unlock();
+    };
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
+    window.addEventListener('touchstart', unlockOnGesture, { passive: true });
+    window.addEventListener('keydown', unlockOnGesture, { passive: true });
+
     dom.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', onMouseUp);
     dom.addEventListener('contextmenu', onContextMenu);
@@ -349,6 +402,9 @@ export class GameEngine {
     document.addEventListener('pointerlockchange', onPointerLockChange);
 
     this.unsubscribers.push(() => {
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('touchstart', unlockOnGesture);
+      window.removeEventListener('keydown', unlockOnGesture);
       dom.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
       dom.removeEventListener('contextmenu', onContextMenu);
@@ -399,7 +455,12 @@ export class GameEngine {
     }
     this.overlay.hide();
     this.hud.setVisible(true);
-    this.fpsController.requestPointerLock();
+    if (this.touchControls.isEnabled()) {
+      this.touchControls.setVisible(true);
+      this.touchControls.tryLockLandscape();
+    } else {
+      this.fpsController.requestPointerLock();
+    }
   }
 
   private loop = (timestamp: number): void => {
@@ -412,8 +473,15 @@ export class GameEngine {
     const shake = this.cameraShake.update(rawDt);
     const dt = shake.hitstopActive ? rawDt * 0.08 : rawDt;
 
-    const isPlaying = this.overlay.getMode() === 'hidden';
-    const controlsActive = isPlaying && this.fpsController.isLocked;
+    const isTouch = this.touchControls.isEnabled();
+    const isPlaying =
+      this.overlay.getMode() === 'hidden' && !this.touchControls.isPortraitBlocked();
+    const controlsActive = isPlaying && (isTouch || this.fpsController.isLocked);
+
+    if (isTouch) {
+      const tState = this.touchControls.getState();
+      this.fpsController.setVirtualMove(tState.moveX, tState.moveZ, tState.sprint);
+    }
 
     // 1. Update player controller
     this.fpsController.update(dt, this.currentGrid, controlsActive, {
@@ -431,7 +499,7 @@ export class GameEngine {
       }
     }
 
-    // 2. Drill actions (only when playing & locked)
+    // 2. Drill actions (only when playing & locked/touch active)
     let isDrilling = false;
     let isHitting = false;
     let hitMaterial = VoxelMaterial.Air;
@@ -441,12 +509,17 @@ export class GameEngine {
       const dir = this.fpsController.getLookDirection();
       const eyePos: [number, number, number] = [eye.x, eye.y, eye.z];
       const lookDir: [number, number, number] = [dir.x, dir.y, dir.z];
+      const touchDrilling = isTouch && this.touchControls.getState().drilling;
       const drillState = this.drillActions.update(dt, this.currentGrid, eyePos, lookDir, {
-        primaryHeld: controlsActive && this.lmbDown,
+        primaryHeld: controlsActive && (this.lmbDown || touchDrilling),
         burstPressed: controlsActive && (this.rmbPressed || this.burstKeyPressed),
       });
       this.rmbPressed = false;
       this.burstKeyPressed = false;
+
+      if (isTouch) {
+        this.touchControls.setBurstReady(drillState.burstReady);
+      }
 
       isDrilling = drillState.isDrilling;
       isHitting = drillState.isHitting;
@@ -636,6 +709,7 @@ export class GameEngine {
     this.audio.dispose();
     this.hud.dispose();
     this.overlay.dispose();
+    this.touchControls.dispose();
     this.sceneSetup.dispose();
   }
 }

@@ -1,0 +1,639 @@
+const TOUCH_STYLE_ID = 'undermine-touch-controls-style';
+
+const TOUCH_CSS = `
+#touch-controls {
+  font-family: ui-monospace, SFMono-Regular, 'Cascadia Mono', 'Segoe UI Mono', Menlo, Consolas, monospace;
+  color: #f3f4f6;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.um-rotate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 28px;
+  text-align: center;
+  background: radial-gradient(circle at center, #1b1f26, #0d1014);
+  pointer-events: auto;
+}
+
+.um-rotate-overlay.is-visible {
+  display: flex;
+}
+
+.um-rotate-icon {
+  width: 68px;
+  height: 68px;
+  border: 3px solid #f59e0b;
+  border-radius: 12px;
+  position: relative;
+  animation: um-phone-tilt 2.2s ease-in-out infinite;
+}
+
+.um-rotate-icon::after {
+  content: '';
+  position: absolute;
+  bottom: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 14px;
+  height: 3px;
+  background: #f59e0b;
+  border-radius: 2px;
+}
+
+@keyframes um-phone-tilt {
+  0%, 20% { transform: rotate(0deg); }
+  50%, 80% { transform: rotate(-90deg); }
+  100% { transform: rotate(0deg); }
+}
+
+.um-rotate-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #f9fafb;
+}
+
+.um-rotate-desc {
+  margin: 0;
+  max-width: 300px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #9ca3af;
+}
+
+.um-touch-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  display: none;
+  pointer-events: none;
+}
+
+.um-touch-layer.is-visible {
+  display: block;
+}
+
+.um-look-zone {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 38%;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.um-joy-zone {
+  position: fixed;
+  left: max(18px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: 136px;
+  height: 136px;
+  border-radius: 50%;
+  background: rgba(18, 22, 27, 0.45);
+  border: 2px solid rgba(156, 163, 175, 0.42);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.um-joy-knob {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fbbf24, #d97706);
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  transform: translate(0px, 0px);
+  pointer-events: none;
+}
+
+.um-action-cluster {
+  position: fixed;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  display: grid;
+  grid-template-columns: 64px 86px;
+  grid-template-rows: 58px 86px;
+  gap: 10px;
+  align-items: center;
+  justify-items: center;
+  pointer-events: none;
+}
+
+.um-touch-btn {
+  pointer-events: auto;
+  touch-action: none;
+  border: 2px solid rgba(229, 231, 235, 0.38);
+  background: rgba(20, 23, 28, 0.72);
+  color: #f9fafb;
+  font-family: inherit;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.um-btn-drill {
+  grid-column: 2;
+  grid-row: 2;
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  font-size: 13px;
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.28);
+  color: #fef3c7;
+}
+
+.um-btn-drill.is-pressed {
+  background: rgba(245, 158, 11, 0.85);
+  color: #111827;
+  transform: scale(0.95);
+}
+
+.um-btn-burst {
+  grid-column: 1;
+  grid-row: 2;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  font-size: 11px;
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.26);
+  color: #fee2e2;
+}
+
+.um-btn-burst.is-cooling {
+  opacity: 0.45;
+  border-color: rgba(156, 163, 175, 0.35);
+}
+
+.um-btn-burst:active {
+  transform: scale(0.94);
+}
+
+.um-btn-jump {
+  grid-column: 2;
+  grid-row: 1;
+  width: 62px;
+  height: 48px;
+  border-radius: 10px;
+  font-size: 11px;
+}
+
+.um-btn-jump:active {
+  background: rgba(245, 158, 11, 0.4);
+  transform: scale(0.95);
+}
+
+.um-touch-topbar {
+  position: fixed;
+  top: max(10px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.um-touch-pill {
+  pointer-events: auto;
+  touch-action: none;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  border: 1px solid rgba(156, 163, 175, 0.4);
+  background: rgba(20, 23, 28, 0.78);
+  color: #f3f4f6;
+  font-family: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.um-touch-pill:active {
+  background: rgba(245, 158, 11, 0.35);
+  border-color: #f59e0b;
+}
+
+/* Compact phone landscape responsive overrides for HUD & Overlay */
+@media (max-height: 500px), (pointer: coarse) {
+  .um-controls-hint {
+    display: none !important;
+  }
+
+  .um-overlay-backdrop {
+    padding: 10px !important;
+    align-items: flex-start !important;
+    overflow-y: auto !important;
+  }
+
+  .um-panel {
+    max-height: 94dvh !important;
+    overflow-y: auto !important;
+    padding: 14px 16px !important;
+    gap: 10px !important;
+    margin: auto 0 !important;
+  }
+
+  .um-title {
+    font-size: 22px !important;
+  }
+}
+`;
+
+export function isTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  return hasTouch && (coarse || window.innerWidth <= 1024);
+}
+
+export interface TouchControlsCallbacks {
+  onLookDelta: (dx: number, dy: number) => void;
+  onJump: () => void;
+  onBurst: () => void;
+  onPause: () => void;
+  onReset: () => void;
+  onNextSeed: () => void;
+  onUserGesture: () => void;
+}
+
+export interface TouchMoveState {
+  moveX: number;
+  moveZ: number;
+  sprint: boolean;
+  drilling: boolean;
+}
+
+const JOY_MAX_RADIUS = 44;
+const LOOK_SENSITIVITY_MULTIPLIER = 1.65;
+
+export class TouchControls {
+  private readonly container: HTMLElement;
+  private readonly callbacks: TouchControlsCallbacks;
+  private readonly enabled: boolean;
+
+  private readonly rotateOverlay: HTMLDivElement;
+  private readonly touchLayer: HTMLDivElement;
+  private readonly lookZone: HTMLDivElement;
+  private readonly joyZone: HTMLDivElement;
+  private readonly joyKnob: HTMLDivElement;
+  private readonly drillBtn: HTMLButtonElement;
+  private readonly burstBtn: HTMLButtonElement;
+  private readonly jumpBtn: HTMLButtonElement;
+
+  private playingVisible = false;
+  private portraitBlocked = false;
+
+  // Active multi-touch tracking
+  private joyTouchId: number | null = null;
+  private joyCenterX = 0;
+  private joyCenterY = 0;
+  private lookTouchId: number | null = null;
+  private lookLastX = 0;
+  private lookLastY = 0;
+  private drillTouchId: number | null = null;
+
+  private moveX = 0;
+  private moveZ = 0;
+  private sprint = false;
+  private drilling = false;
+
+  private readonly onResizeBound: () => void;
+
+  constructor(callbacks: TouchControlsCallbacks, container?: HTMLElement | null) {
+    this.callbacks = callbacks;
+    this.container =
+      container ?? document.getElementById('touch-controls') ?? document.body;
+    this.enabled = isTouchDevice();
+
+    this.injectStyles();
+
+    // Portrait -> Landscape prompt
+    this.rotateOverlay = document.createElement('div');
+    this.rotateOverlay.className = 'um-rotate-overlay';
+    this.rotateOverlay.innerHTML = `
+      <div class="um-rotate-icon" aria-hidden="true"></div>
+      <h2 class="um-rotate-title">ROTATE TO LANDSCAPE</h2>
+      <p class="um-rotate-desc">Turn your phone sideways for full-screen dual-thumb demolition controls.</p>
+    `;
+
+    // Active gameplay dual-thumb controls
+    this.touchLayer = document.createElement('div');
+    this.touchLayer.className = 'um-touch-layer';
+
+    this.lookZone = document.createElement('div');
+    this.lookZone.className = 'um-look-zone';
+
+    this.joyZone = document.createElement('div');
+    this.joyZone.className = 'um-joy-zone';
+    this.joyKnob = document.createElement('div');
+    this.joyKnob.className = 'um-joy-knob';
+    this.joyZone.appendChild(this.joyKnob);
+
+    const actions = document.createElement('div');
+    actions.className = 'um-action-cluster';
+
+    this.jumpBtn = document.createElement('button');
+    this.jumpBtn.type = 'button';
+    this.jumpBtn.className = 'um-touch-btn um-btn-jump';
+    this.jumpBtn.textContent = 'JUMP';
+
+    this.burstBtn = document.createElement('button');
+    this.burstBtn.type = 'button';
+    this.burstBtn.className = 'um-touch-btn um-btn-burst';
+    this.burstBtn.textContent = 'BURST';
+
+    this.drillBtn = document.createElement('button');
+    this.drillBtn.type = 'button';
+    this.drillBtn.className = 'um-touch-btn um-btn-drill';
+    this.drillBtn.textContent = 'DRILL';
+
+    actions.append(this.jumpBtn, this.burstBtn, this.drillBtn);
+
+    const topbar = document.createElement('div');
+    topbar.className = 'um-touch-topbar';
+    topbar.innerHTML = `
+      <button type="button" class="um-touch-pill" data-touch-action="pause">PAUSE</button>
+      <button type="button" class="um-touch-pill" data-touch-action="reset">RESET</button>
+      <button type="button" class="um-touch-pill" data-touch-action="next">NEXT</button>
+    `;
+    topbar.addEventListener('touchstart', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-touch-action]');
+      if (!target) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onUserGesture();
+      const action = target.dataset.touchAction;
+      if (action === 'pause') this.callbacks.onPause();
+      else if (action === 'reset') this.callbacks.onReset();
+      else if (action === 'next') this.callbacks.onNextSeed();
+    }, { passive: false });
+
+    this.touchLayer.append(this.lookZone, this.joyZone, actions, topbar);
+    this.container.innerHTML = '';
+    this.container.append(this.touchLayer, this.rotateOverlay);
+
+    this.bindTouchHandlers();
+
+    this.onResizeBound = () => this.updateOrientationState();
+    window.addEventListener('resize', this.onResizeBound);
+    window.addEventListener('orientationchange', this.onResizeBound);
+    this.updateOrientationState();
+  }
+
+  private injectStyles(): void {
+    if (document.getElementById(TOUCH_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = TOUCH_STYLE_ID;
+    style.textContent = TOUCH_CSS;
+    document.head.appendChild(style);
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  isPortraitBlocked(): boolean {
+    return this.enabled && this.portraitBlocked;
+  }
+
+  getState(): TouchMoveState {
+    return {
+      moveX: this.moveX,
+      moveZ: this.moveZ,
+      sprint: this.sprint,
+      drilling: this.drilling,
+    };
+  }
+
+  setVisible(visible: boolean): void {
+    this.playingVisible = visible;
+    if (!visible) {
+      this.resetInputs();
+    }
+    this.updateVisibility();
+  }
+
+  setBurstReady(ready: boolean): void {
+    this.burstBtn.classList.toggle('is-cooling', !ready);
+  }
+
+  tryLockLandscape(): void {
+    if (!this.enabled) return;
+    try {
+      const orientation = screen.orientation as ScreenOrientation & {
+        lock?: (mode: string) => Promise<void>;
+      };
+      orientation?.lock?.('landscape')?.catch(() => {});
+    } catch {
+      // iOS Safari does not support ScreenOrientation.lock; rotate prompt handles it
+    }
+  }
+
+  private updateOrientationState(): void {
+    if (!this.enabled) {
+      this.portraitBlocked = false;
+      this.rotateOverlay.classList.remove('is-visible');
+      return;
+    }
+    this.portraitBlocked = window.innerHeight > window.innerWidth;
+    this.rotateOverlay.classList.toggle('is-visible', this.portraitBlocked);
+    if (this.portraitBlocked) {
+      this.resetInputs();
+    }
+    this.updateVisibility();
+  }
+
+  private updateVisibility(): void {
+    const show = this.enabled && this.playingVisible && !this.portraitBlocked;
+    this.touchLayer.classList.toggle('is-visible', show);
+  }
+
+  private resetInputs(): void {
+    this.joyTouchId = null;
+    this.lookTouchId = null;
+    this.drillTouchId = null;
+    this.moveX = 0;
+    this.moveZ = 0;
+    this.sprint = false;
+    this.drilling = false;
+    this.joyKnob.style.transform = 'translate(0px, 0px)';
+    this.drillBtn.classList.remove('is-pressed');
+  }
+
+  private bindTouchHandlers(): void {
+    // Virtual Joystick
+    this.joyZone.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.callbacks.onUserGesture();
+      if (this.joyTouchId !== null) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      this.joyTouchId = touch.identifier;
+      const rect = this.joyZone.getBoundingClientRect();
+      this.joyCenterX = rect.left + rect.width / 2;
+      this.joyCenterY = rect.top + rect.height / 2;
+      this.updateJoystick(touch.clientX, touch.clientY);
+    }, { passive: false });
+
+    this.joyZone.addEventListener('touchmove', (e) => {
+      if (this.joyTouchId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier === this.joyTouchId) {
+          e.preventDefault();
+          this.updateJoystick(t.clientX, t.clientY);
+          break;
+        }
+      }
+    }, { passive: false });
+
+    const endJoy = (e: TouchEvent): void => {
+      if (this.joyTouchId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === this.joyTouchId) {
+          this.joyTouchId = null;
+          this.moveX = 0;
+          this.moveZ = 0;
+          this.sprint = false;
+          this.joyKnob.style.transform = 'translate(0px, 0px)';
+          break;
+        }
+      }
+    };
+    this.joyZone.addEventListener('touchend', endJoy, { passive: true });
+    this.joyZone.addEventListener('touchcancel', endJoy, { passive: true });
+
+    // Right-half Touch Look
+    this.lookZone.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.callbacks.onUserGesture();
+      if (this.lookTouchId !== null) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      this.lookTouchId = touch.identifier;
+      this.lookLastX = touch.clientX;
+      this.lookLastY = touch.clientY;
+    }, { passive: false });
+
+    this.lookZone.addEventListener('touchmove', (e) => {
+      if (this.lookTouchId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier === this.lookTouchId) {
+          e.preventDefault();
+          const dx = (t.clientX - this.lookLastX) * LOOK_SENSITIVITY_MULTIPLIER;
+          const dy = (t.clientY - this.lookLastY) * LOOK_SENSITIVITY_MULTIPLIER;
+          this.lookLastX = t.clientX;
+          this.lookLastY = t.clientY;
+          this.callbacks.onLookDelta(dx, dy);
+          break;
+        }
+      }
+    }, { passive: false });
+
+    const endLook = (e: TouchEvent): void => {
+      if (this.lookTouchId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === this.lookTouchId) {
+          this.lookTouchId = null;
+          break;
+        }
+      }
+    };
+    this.lookZone.addEventListener('touchend', endLook, { passive: true });
+    this.lookZone.addEventListener('touchcancel', endLook, { passive: true });
+
+    // DRILL hold button
+    this.drillBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onUserGesture();
+      if (this.drillTouchId !== null) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      this.drillTouchId = touch.identifier;
+      this.drilling = true;
+      this.drillBtn.classList.add('is-pressed');
+    }, { passive: false });
+
+    const endDrill = (e: TouchEvent): void => {
+      if (this.drillTouchId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === this.drillTouchId) {
+          this.drillTouchId = null;
+          this.drilling = false;
+          this.drillBtn.classList.remove('is-pressed');
+          break;
+        }
+      }
+    };
+    this.drillBtn.addEventListener('touchend', endDrill, { passive: true });
+    this.drillBtn.addEventListener('touchcancel', endDrill, { passive: true });
+
+    // BURST tap button
+    this.burstBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onUserGesture();
+      this.callbacks.onBurst();
+    }, { passive: false });
+
+    // JUMP tap button
+    this.jumpBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onUserGesture();
+      this.callbacks.onJump();
+    }, { passive: false });
+  }
+
+  private updateJoystick(clientX: number, clientY: number): void {
+    const rawDx = clientX - this.joyCenterX;
+    const rawDy = clientY - this.joyCenterY;
+    const dist = Math.hypot(rawDx, rawDy);
+    const clampedDist = Math.min(JOY_MAX_RADIUS, dist);
+    const angle = Math.atan2(rawDy, rawDx);
+
+    const knobX = Math.cos(angle) * clampedDist;
+    const knobY = Math.sin(angle) * clampedDist;
+    this.joyKnob.style.transform = `translate(${knobX.toFixed(1)}px, ${knobY.toFixed(1)}px)`;
+
+    const norm = clampedDist / JOY_MAX_RADIUS;
+    if (norm < 0.12) {
+      this.moveX = 0;
+      this.moveZ = 0;
+      this.sprint = false;
+      return;
+    }
+
+    this.moveX = knobX / JOY_MAX_RADIUS;
+    // Screen up (-Y) maps to forward (+Z in virtualMoveZ)
+    this.moveZ = -knobY / JOY_MAX_RADIUS;
+    this.sprint = norm > 0.85;
+  }
+
+  dispose(): void {
+    window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('orientationchange', this.onResizeBound);
+    this.container.innerHTML = '';
+  }
+}

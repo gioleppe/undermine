@@ -14,3 +14,9 @@ export {
   getSeedFromUrl,
   setSeedInUrl,
 } from './seedControls';
+export {
+  TouchControls,
+  isTouchDevice,
+  type TouchControlsCallbacks,
+  type TouchMoveState,
+} from './touchControls';

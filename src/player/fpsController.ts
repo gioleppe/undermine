@@ -61,6 +61,10 @@ export class FpsController {
 
   private readonly keys = new Set<string>();
   private jumpQueued = false;
+  private virtualMoveX = 0;
+  private virtualMoveZ = 0;
+  private virtualSprint = false;
+  private touchActive = false;
 
   private _isLocked = false;
   private _isMoving = false;
@@ -139,6 +143,25 @@ export class FpsController {
 
   setCameraShake(shake: CameraShake | null): void {
     this.shake = shake;
+  }
+
+  setTouchActive(active: boolean): void {
+    this.touchActive = active;
+  }
+
+  setVirtualMove(moveX: number, moveZ: number, sprint: boolean): void {
+    this.virtualMoveX = THREE.MathUtils.clamp(moveX, -1, 1);
+    this.virtualMoveZ = THREE.MathUtils.clamp(moveZ, -1, 1);
+    this.virtualSprint = sprint;
+  }
+
+  queueJump(): void {
+    this.jumpQueued = true;
+  }
+
+  addTouchLookDelta(dx: number, dy: number): void {
+    this.pendingLookX += dx;
+    this.pendingLookY += dy;
   }
 
   requestPointerLock(el?: HTMLElement): void {
@@ -230,7 +253,7 @@ export class FpsController {
     const safeDt = Math.max(0, Math.min(dt, 0.05));
 
     // Consume look delta accumulated since last frame
-    if (enabled && this._isLocked) {
+    if (enabled && (this._isLocked || this.touchActive)) {
       this.lastLookDeltaX = this.pendingLookX;
       this.lastLookDeltaY = this.pendingLookY;
       this.yaw -= this.pendingLookX * this.mouseSensitivity;
@@ -247,12 +270,12 @@ export class FpsController {
     this.pendingLookY = 0;
 
     if (enabled && safeDt > 0) {
-      const moveF =
-        (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
-      const moveR =
-        (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+      const kbF = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+      const kbR = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+      const moveF = THREE.MathUtils.clamp(kbF + this.virtualMoveZ, -1, 1);
+      const moveR = THREE.MathUtils.clamp(kbR + this.virtualMoveX, -1, 1);
       const wantsSprint =
-        this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+        this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualSprint;
 
       this.forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
       this.right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
@@ -262,15 +285,14 @@ export class FpsController {
         .addScaledVector(this.forward, moveF)
         .addScaledVector(this.right, moveR);
 
-      const hasInput = this.wishDir.lengthSq() > 1e-6;
-      if (hasInput) {
-        this.wishDir.normalize();
+      const wishLen = this.wishDir.length();
+      const hasInput = wishLen > 1e-4;
+      if (wishLen > 1) {
+        this.wishDir.multiplyScalar(1 / wishLen);
       }
 
       const targetSpeed = hasInput
-        ? wantsSprint
-          ? this.sprintSpeed
-          : this.walkSpeed
+        ? (wantsSprint ? this.sprintSpeed : this.walkSpeed) * Math.min(1, wishLen)
         : 0;
 
       const accel = this._isGrounded ? (hasInput ? 18 : 14) : 5.5;

@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <title>UNDERMINE</title>
     <link
       rel="icon"
@@ -27,6 +30,10 @@
         color: #f0f2f5;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+        overscroll-behavior: none;
+        touch-action: none;
       }
 
       #canvas-container {
@@ -35,12 +42,14 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
+        touch-action: none;
       }
 
       #canvas-container canvas {
         display: block;
         width: 100%;
         height: 100%;
+        touch-action: none;
       }
 
       #hud {
@@ -48,6 +57,10 @@
         inset: 0;
         pointer-events: none;
         z-index: 10;
+      }
+
+      #touch-controls {
+        pointer-events: none;
       }
 
       #overlay {
@@ -60,6 +73,7 @@
   <body>
     <div id="canvas-container"></div>
     <div id="hud"></div>
+    <div id="touch-controls"></div>
     <div id="overlay"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
