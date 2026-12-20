@@ -1,0 +1,264 @@
+import {
+  MAX_GRID_X,
+  MAX_GRID_Y,
+  MAX_GRID_Z,
+  VOXEL_SIZE,
+  VoxelMaterial,
+  type SeededRng,
+  type VoxBinModuleData,
+} from '../../core';
+import { VoxelGrid } from '../../voxel/voxelGrid';
+
+export interface ArchetypeBuildResult {
+  grid: VoxelGrid;
+  loadZones: Array<[number, number, number]>;
+  playerSpawn: [number, number, number];
+}
+
+function clampGridSize(x: number, y: number, z: number): [number, number, number] {
+  return [
+    Math.min(MAX_GRID_X, Math.max(24, Math.round(x))),
+    Math.min(MAX_GRID_Y, Math.max(24, Math.round(y))),
+    Math.min(MAX_GRID_Z, Math.max(24, Math.round(z))),
+  ];
+}
+
+function stampIfAvailable(
+  grid: VoxelGrid,
+  modules: Record<string, VoxBinModuleData>,
+  name: string,
+  ox: number,
+  oy: number,
+  oz: number,
+  opts?: { rotationY?: 0 | 1 | 2 | 3; materialOverride?: VoxelMaterial; replaceAirOnly?: boolean }
+): boolean {
+  const mod = modules[name];
+  if (!mod) return false;
+  grid.stampModule(mod, Math.round(ox), Math.round(oy), Math.round(oz), opts);
+  return true;
+}
+
+function applyStrataAndWeathering(
+  grid: VoxelGrid,
+  rng: SeededRng,
+  primaryMat: VoxelMaterial,
+  bandStartY: number,
+  bandHeight: number
+): void {
+  const bandEndY = Math.min(grid.height - 2, bandStartY + bandHeight);
+  for (let y = bandStartY; y <= bandEndY; y++) {
+    for (let z = 0; z < grid.depth; z++) {
+      for (let x = 0; x < grid.width; x++) {
+        const m = grid.get(x, y, z) as VoxelMaterial;
+        if (m === primaryMat || m === VoxelMaterial.Concrete || m === VoxelMaterial.Stone) {
+          if (rng.chance(0.72)) {
+            grid.set(x, y, z, VoxelMaterial.Sandstone);
+          }
+        }
+      }
+    }
+  }
+
+  // Subtle exterior skin material weathering only (preserves structural integrity)
+  for (let y = 3; y < grid.height - 1; y++) {
+    for (let z = 1; z < grid.depth - 1; z++) {
+      for (let x = 1; x < grid.width - 1; x++) {
+        const m = grid.get(x, y, z) as VoxelMaterial;
+        if (m !== VoxelMaterial.Concrete && m !== VoxelMaterial.Stone) continue;
+        const isExposed =
+          grid.get(x - 1, y, z) === VoxelMaterial.Air ||
+          grid.get(x + 1, y, z) === VoxelMaterial.Air ||
+          grid.get(x, y, z - 1) === VoxelMaterial.Air ||
+          grid.get(x, y, z + 1) === VoxelMaterial.Air;
+        if (!isExposed) continue;
+        const r = rng.next();
+        if (r < 0.08) {
+          grid.set(x, y, z, VoxelMaterial.Sandstone);
+        } else if (r < 0.13 && primaryMat === VoxelMaterial.Concrete) {
+          grid.set(x, y, z, VoxelMaterial.Stone);
+        }
+      }
+    }
+  }
+}
+
+export function buildArchArchetype(
+  rng: SeededRng,
+  modules: Record<string, VoxBinModuleData>
+): ArchetypeBuildResult {
+  const layout = rng.pick(['single', 'paired', 'stacked'] as const);
+  const useFluted = rng.chance(0.5);
+  const useButtress = rng.chance(0.75);
+  const mainMat = rng.chance(0.65) ? VoxelMaterial.Concrete : VoxelMaterial.Stone;
+  const trimMat = mainMat === VoxelMaterial.Concrete ? VoxelMaterial.Stone : VoxelMaterial.Concrete;
+  const pillarName = useFluted ? 'pillar_fluted' : 'pillar_square';
+
+  const padX = useButtress ? 16 : 10;
+  const padZ = 10;
+  const bayWidth = rng.int(24, 30); // outer-to-outer roughly 28..34
+  const pierW = 10;
+  const pierD = 10;
+  const lowerPierTopY = rng.int(16, 22); // arch sits overlapping from lowerPierTopY - 3
+
+  const spansX = layout === 'paired' ? 2 : 1;
+  const totalArchW = spansX === 2 ? bayWidth * 2 - pierW + 10 : bayWidth + 4;
+  const upperExtraH = layout === 'stacked' ? rng.int(16, 20) : 0;
+
+  const [width, height, depth] = clampGridSize(
+    totalArchW + padX * 2,
+    lowerPierTopY + 18 + upperExtraH + 14,
+    pierD + padZ * 2 + 6
+  );
+
+  const grid = new VoxelGrid(width, height, depth);
+  // Indestructible bedrock foundation plinth
+  grid.fillBox(0, 0, 0, width - 1, 1, depth - 1, VoxelMaterial.Bedrock);
+
+  const baseZ = Math.floor((depth - pierD) / 2);
+  const startX = Math.floor((width - totalArchW) / 2);
+  const loadZones: Array<[number, number, number]> = [];
+
+  // Build piers for each bay
+  const pierXs: number[] = [];
+  if (spansX === 1) {
+    pierXs.push(startX);
+    pierXs.push(startX + totalArchW - pierW);
+  } else {
+    pierXs.push(startX);
+    pierXs.push(startX + Math.floor((totalArchW - pierW) / 2));
+    pierXs.push(startX + totalArchW - pierW);
+  }
+
+  for (const px of pierXs) {
+    // Grounding plinth collar on top of bedrock
+    grid.fillBox(px, 2, baseZ, px + pierW - 1, 4, baseZ + pierD - 1, trimMat);
+    stampIfAvailable(grid, modules, pillarName, px, 2, baseZ, {
+      materialOverride: mainMat,
+    });
+    // Ensure solid core through lower pier height up to arch seating
+    grid.fillBox(px + 1, 2, baseZ + 1, px + pierW - 2, lowerPierTopY, baseZ + pierD - 2, mainMat);
+    // Cap collar at arch seating
+    grid.fillBox(px, lowerPierTopY - 2, baseZ, px + pierW - 1, lowerPierTopY, baseZ + pierD - 1, trimMat);
+    loadZones.push([px + Math.floor(pierW / 2), Math.min(6, lowerPierTopY - 1), baseZ + Math.floor(pierD / 2)]);
+  }
+
+  // Optional outer buttresses
+  if (useButtress) {
+    const leftButtX = Math.max(2, pierXs[0] - 11);
+    stampIfAvailable(grid, modules, 'buttress', leftButtX, 2, baseZ + 1, {
+      rotationY: 2,
+      materialOverride: trimMat,
+    });
+    grid.fillBox(leftButtX + 2, 2, baseZ + 2, pierXs[0] + 1, 8, baseZ + pierD - 3, trimMat);
+
+    const rightPierEnd = pierXs[pierXs.length - 1] + pierW;
+    const rightButtX = Math.min(width - 15, rightPierEnd - 3);
+    stampIfAvailable(grid, modules, 'buttress', rightButtX, 2, baseZ + 1, {
+      rotationY: 0,
+      materialOverride: trimMat,
+    });
+    grid.fillBox(rightPierEnd - 2, 2, baseZ + 2, rightButtX + 9, 8, baseZ + pierD - 3, trimMat);
+  }
+
+  // Stamp arch spans across every bay
+  const archBaseY = lowerPierTopY - 3;
+  for (let i = 0; i < spansX; i++) {
+    const leftX = pierXs[i];
+    const rightX = pierXs[i + 1] + pierW - 1;
+    const spanCenterX = Math.floor((leftX + rightX) / 2);
+    const archX = Math.max(1, Math.min(width - 29, spanCenterX - 14));
+    stampIfAvailable(grid, modules, 'arch_span', archX, archBaseY, baseZ, {
+      materialOverride: mainMat,
+    });
+    // Reinforce arch shoulders into pier tops
+    grid.fillBox(leftX, archBaseY, baseZ + 1, leftX + pierW - 1, archBaseY + 6, baseZ + pierD - 2, mainMat);
+    grid.fillBox(rightX - pierW + 1, archBaseY, baseZ + 1, rightX, archBaseY + 6, baseZ + pierD - 2, mainMat);
+  }
+
+  // Crown beam lintel across the arch assembly
+  const crownY = archBaseY + 15;
+  for (let i = 0; i < spansX; i++) {
+    const leftX = pierXs[i];
+    const rightX = pierXs[i + 1] + pierW - 1;
+    const midX = Math.floor((leftX + rightX) / 2);
+    const beamX = Math.max(1, Math.min(width - 29, midX - 14));
+    stampIfAvailable(grid, modules, 'beam_lintel', beamX, crownY, baseZ + 1, {
+      materialOverride: trimMat,
+    });
+  }
+  grid.fillBox(
+    pierXs[0],
+    crownY,
+    baseZ + 1,
+    pierXs[pierXs.length - 1] + pierW - 1,
+    Math.min(height - 3, crownY + 4),
+    baseZ + pierD - 2,
+    mainMat
+  );
+
+  // Stacked second arch tier if selected
+  let keystoneCenterX = Math.floor(width / 2);
+  let keystoneBaseY = crownY + 3;
+
+  if (layout === 'stacked') {
+    const upperPierBaseY = crownY + 4;
+    const upperPierH = Math.max(10, Math.min(16, height - upperPierBaseY - 18));
+    const uLeftX = pierXs[0] + 1;
+    const uRightX = pierXs[pierXs.length - 1] + 1;
+    const uW = 8;
+
+    grid.fillBox(uLeftX, upperPierBaseY, baseZ + 1, uLeftX + uW - 1, upperPierBaseY + upperPierH, baseZ + pierD - 2, mainMat);
+    grid.fillBox(uRightX, upperPierBaseY, baseZ + 1, uRightX + uW - 1, upperPierBaseY + upperPierH, baseZ + pierD - 2, mainMat);
+
+    const uArchY = Math.min(height - 20, upperPierBaseY + upperPierH - 3);
+    const uArchX = Math.max(1, Math.min(width - 29, Math.floor((uLeftX + uRightX + uW) / 2) - 14));
+    stampIfAvailable(grid, modules, 'arch_span', uArchX, uArchY, baseZ, {
+      materialOverride: trimMat,
+    });
+    const uCrownY = Math.min(height - 10, uArchY + 15);
+    grid.fillBox(uLeftX, uCrownY, baseZ + 1, uRightX + uW - 1, Math.min(height - 4, uCrownY + 3), baseZ + pierD - 2, mainMat);
+    keystoneBaseY = Math.min(height - 11, uCrownY + 2);
+  } else if (spansX === 2) {
+    keystoneCenterX = pierXs[1] + Math.floor(pierW / 2);
+  }
+
+  // Highlighted Keystone / Core cap seated solidly at the apex
+  const ksX = Math.max(1, Math.min(width - 11, keystoneCenterX - 5));
+  const ksY = Math.min(height - 11, keystoneBaseY - 2);
+  stampIfAvailable(grid, modules, 'keystone_cap', ksX, ksY, baseZ, {
+    materialOverride: VoxelMaterial.Keystone,
+  });
+  // Guarantee a small solid core block right at apex even if module is trimmed
+  grid.fillBox(
+    ksX + 2,
+    Math.max(crownY + 1, ksY),
+    baseZ + 2,
+    Math.min(width - 2, ksX + 7),
+    Math.min(height - 2, ksY + 5),
+    Math.min(depth - 2, baseZ + 7),
+    VoxelMaterial.Keystone
+  );
+
+  // Interior sandstone strata seam near pier bases for satisfying undermining
+  const strataY = rng.int(5, 8);
+  applyStrataAndWeathering(grid, rng, mainMat, strataY, rng.int(2, 3));
+
+  // Optional subtle rebar reinforcement in central pier for paired arches
+  if (spansX === 2 && rng.chance(0.5)) {
+    const cx = pierXs[1] + 4;
+    const cz = baseZ + 4;
+    for (let y = 3; y < lowerPierTopY - 1; y++) {
+      grid.set(cx, y, cz, VoxelMaterial.Rebar);
+    }
+  }
+
+  grid.markAllDirty();
+
+  const playerSpawn: [number, number, number] = [
+    0,
+    2 * VOXEL_SIZE,
+    (depth * 0.5) * VOXEL_SIZE + 4.0,
+  ];
+
+  return { grid, loadZones, playerSpawn };
+}

@@ -1,0 +1,476 @@
+import type * as THREE from 'three';
+import {
+  CORE_DROP_HEIGHT_M,
+  STRESS_TELEGRAPH_DURATION,
+  SUPPORT_RATIO_MIN,
+  VoxelMaterial,
+  gameEvents,
+} from '../core';
+import type { VoxelGrid } from '../voxel/voxelGrid';
+import {
+  analyzeStructuralStress,
+  findConnectivity,
+  type DetachedClusterData,
+} from './connectivity';
+import { DebrisBody } from './debrisBody';
+import { RapierPhysicsWorld } from './rapierWorld';
+
+export interface ActiveStressTelegraph {
+  id: number;
+  neckVoxels: number[];
+  supportedVoxelCount: number;
+  supportRatio: number;
+  worldCenter: [number, number, number];
+  remaining: number;
+}
+
+export interface DetachmentUpdateResult {
+  newlyCollapsedVoxels: number;
+  newlyDroppedCores: number;
+  activeBodyCount: number;
+  activeTelegraphCount: number;
+}
+
+const MAX_DYNAMIC_BODIES = 48;
+const COLLAPSE_DROP_DELTA_M = 0.65;
+const COLLAPSE_SETTLE_SECONDS = 0.45;
+const SETTLED_SPEED_SQ = 0.25 * 0.25;
+const MAX_DEBRIS_AGE_SECONDS = 60;
+
+export class DetachmentSystem {
+  readonly physicsWorld: RapierPhysicsWorld;
+  private readonly scene: THREE.Scene;
+  private readonly bodies: DebrisBody[] = [];
+  private readonly bodyByHandle = new Map<number, DebrisBody>();
+  private readonly telegraphs: ActiveStressTelegraph[] = [];
+  private readonly telegraphedVoxels = new Set<number>();
+
+  private nextClusterId = 1;
+  private nextTelegraphId = 1;
+  private supportRatioMin: number;
+
+  constructor(
+    scene: THREE.Scene,
+    physicsWorld: RapierPhysicsWorld,
+    supportRatioMin: number = SUPPORT_RATIO_MIN
+  ) {
+    this.scene = scene;
+    this.physicsWorld = physicsWorld;
+    this.supportRatioMin = supportRatioMin;
+  }
+
+  getActiveBodies(): readonly DebrisBody[] {
+    return this.bodies;
+  }
+
+  getActiveTelegraphs(): readonly ActiveStressTelegraph[] {
+    return this.telegraphs;
+  }
+
+  /**
+   * Call whenever voxels are broken or modified in the grid.
+   * Immediately detaches disconnected clusters and queues stress telegraphs
+   * for any newly over-stressed structural necks.
+   */
+  onVoxelsChanged(grid: VoxelGrid): DetachedClusterData[] {
+    this.physicsWorld.markTerrainDirty();
+    const detached = this.checkAndDetach(grid);
+    this.queueStressTelegraphs(grid);
+    return detached;
+  }
+
+  /**
+   * Runs connectivity flood-fill, removes disconnected clusters from the grid,
+   * spawns dynamic DebrisBodies, and emits `physics:detached`.
+   */
+  checkAndDetach(grid: VoxelGrid): DetachedClusterData[] {
+    const result = findConnectivity(grid);
+    if (result.detachedClusters.length === 0) {
+      return [];
+    }
+
+    const spawned: DetachedClusterData[] = [];
+
+    for (let i = 0; i < result.detachedClusters.length; i++) {
+      const cluster = result.detachedClusters[i];
+
+      // Remove detached voxels from the static voxel grid first.
+      for (let k = 0; k < cluster.indices.length; k++) {
+        const idx = cluster.indices[k];
+        const [vx, vy, vz] = grid.coordsFromIndex(idx);
+        grid.set(vx, vy, vz, VoxelMaterial.Air);
+      }
+
+      const [cx, cy, cz] = cluster.centerVoxel;
+      const worldCenter = grid.voxelToWorld(cx, cy, cz);
+      const clusterId = this.nextClusterId++;
+
+      // Emit detachment event immediately so audio/FX/goals react on the exact frame.
+      gameEvents.emit('physics:detached', {
+        clusterId,
+        voxelCount: cluster.voxelCount,
+        mass: cluster.mass,
+        worldCenter,
+        dominantMaterial: cluster.dominantMaterial,
+        coreVoxelCount: cluster.coreVoxelCount,
+      });
+
+      this.spawnDebrisBody(cluster, grid, clusterId, 0, [
+        (Math.random() - 0.5) * 0.25,
+        -0.35,
+        (Math.random() - 0.5) * 0.25,
+      ]);
+
+      spawned.push(cluster);
+    }
+
+    this.physicsWorld.markTerrainDirty();
+    return spawned;
+  }
+
+  private queueStressTelegraphs(grid: VoxelGrid): void {
+    const stress = analyzeStructuralStress(grid, this.supportRatioMin);
+    if (stress.failures.length === 0) return;
+
+    for (let i = 0; i < stress.failures.length; i++) {
+      const failure = stress.failures[i];
+
+      // Skip if this neck overlaps an already-active telegraph.
+      let alreadyTracked = false;
+      for (let k = 0; k < failure.neckVoxels.length; k++) {
+        if (this.telegraphedVoxels.has(failure.neckVoxels[k])) {
+          alreadyTracked = true;
+          break;
+        }
+      }
+      if (alreadyTracked) continue;
+
+      const id = this.nextTelegraphId++;
+      for (let k = 0; k < failure.neckVoxels.length; k++) {
+        this.telegraphedVoxels.add(failure.neckVoxels[k]);
+      }
+
+      this.telegraphs.push({
+        id,
+        neckVoxels: failure.neckVoxels,
+        supportedVoxelCount: failure.supportedVoxelCount,
+        supportRatio: failure.supportRatio,
+        worldCenter: failure.worldCenter,
+        remaining: STRESS_TELEGRAPH_DURATION,
+      });
+
+      grid.highlightStressVoxels(failure.neckVoxels, true);
+
+      gameEvents.emit('physics:stress', {
+        id,
+        worldCenter: failure.worldCenter,
+        neckVoxels: failure.neckVoxels,
+        supportedVoxelCount: failure.supportedVoxelCount,
+        supportRatio: failure.supportRatio,
+        duration: STRESS_TELEGRAPH_DURATION,
+      });
+    }
+  }
+
+  private spawnDebrisBody(
+    cluster: DetachedClusterData,
+    grid: VoxelGrid,
+    clusterId: number,
+    generation: number,
+    linearVelocity?: [number, number, number],
+    angularVelocity?: [number, number, number]
+  ): DebrisBody | null {
+    if (!this.physicsWorld.isReady()) return null;
+
+    // Enforce body cap by evicting oldest settled/small body if needed.
+    if (this.bodies.length >= MAX_DYNAMIC_BODIES) {
+      let evictIndex = -1;
+      let bestScore = -1;
+      for (let i = 0; i < this.bodies.length; i++) {
+        const b = this.bodies[i];
+        const score = b.age + (b.countedAsCollapsed ? 20 : 0) + b.settledTime * 5;
+        if (score > bestScore) {
+          bestScore = score;
+          evictIndex = i;
+        }
+      }
+      if (evictIndex >= 0) {
+        const evicted = this.bodies.splice(evictIndex, 1)[0];
+        this.bodyByHandle.delete(evicted.body.handle);
+        evicted.dispose(this.physicsWorld, this.scene);
+      }
+    }
+
+    const debris = new DebrisBody({
+      id: clusterId,
+      cluster,
+      grid,
+      world: this.physicsWorld,
+      scene: this.scene,
+      generation,
+      linearVelocity: linearVelocity ?? [0, 0, 0],
+      angularVelocity: angularVelocity ?? [
+        (Math.random() - 0.5) * 0.6,
+        (Math.random() - 0.5) * 0.3,
+        (Math.random() - 0.5) * 0.6,
+      ],
+    });
+
+    this.bodies.push(debris);
+    this.bodyByHandle.set(debris.body.handle, debris);
+    return debris;
+  }
+
+  update(dt: number, grid: VoxelGrid): DetachmentUpdateResult {
+    let newlyCollapsedVoxels = 0;
+    let newlyDroppedCores = 0;
+
+    // 1. Advance active stress telegraphs and fracture expired necks.
+    let fracturedAny = false;
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      const tel = this.telegraphs[i];
+      tel.remaining -= dt;
+      if (tel.remaining > 0) continue;
+
+      this.telegraphs.splice(i, 1);
+      grid.highlightStressVoxels(tel.neckVoxels, false);
+
+      for (let k = 0; k < tel.neckVoxels.length; k++) {
+        const idx = tel.neckVoxels[k];
+        this.telegraphedVoxels.delete(idx);
+        const mat = grid.materials[idx] as VoxelMaterial;
+        if (mat !== VoxelMaterial.Air && mat !== VoxelMaterial.Bedrock) {
+          const [vx, vy, vz] = grid.coordsFromIndex(idx);
+          grid.set(vx, vy, vz, VoxelMaterial.Air);
+          fracturedAny = true;
+          gameEvents.emit('voxel:broken', {
+            x: vx,
+            y: vy,
+            z: vz,
+            material: mat,
+            worldPos: grid.voxelToWorld(vx, vy, vz),
+            byPlayer: false,
+          });
+        }
+      }
+    }
+
+    if (fracturedAny) {
+      this.onVoxelsChanged(grid);
+    }
+
+    // 2. Sync terrain colliders if dirty, then step physics.
+    if (this.physicsWorld.isReady()) {
+      this.physicsWorld.syncTerrainColliders(grid);
+      this.physicsWorld.step(dt);
+    }
+
+    // 3. Gather peak impact force per dynamic body from Rapier contact events.
+    const peakForceByBody = new Map<DebrisBody, number>();
+    const impulses = this.physicsWorld.getContactImpulses();
+    for (let i = 0; i < impulses.length; i++) {
+      const ev = impulses[i];
+      const bodyA = this.physicsWorld.getBodyByColliderHandle(ev.handleA);
+      if (bodyA) {
+        const debrisA = this.bodyByHandle.get(bodyA.handle);
+        if (debrisA) {
+          const prev = peakForceByBody.get(debrisA) ?? 0;
+          if (ev.totalForceMagnitude > prev) {
+            peakForceByBody.set(debrisA, ev.totalForceMagnitude);
+          }
+        }
+      }
+      const bodyB = this.physicsWorld.getBodyByColliderHandle(ev.handleB);
+      if (bodyB) {
+        const debrisB = this.bodyByHandle.get(bodyB.handle);
+        if (debrisB) {
+          const prev = peakForceByBody.get(debrisB) ?? 0;
+          if (ev.totalForceMagnitude > prev) {
+            peakForceByBody.set(debrisB, ev.totalForceMagnitude);
+          }
+        }
+      }
+    }
+
+    // 4. Sync transforms, score collapsed mass/cores, and detect impact shatters.
+    const toShatter: Array<{ debris: DebrisBody; impactForce: number }> = [];
+
+    for (let i = this.bodies.length - 1; i >= 0; i--) {
+      const debris = this.bodies[i];
+      debris.age += dt;
+      debris.syncTransform();
+
+      const [wx, wy, wz] = debris.getWorldPosition();
+      const [vx, vy, vz] = debris.getLinearVelocity();
+      const speedSq = vx * vx + vy * vy + vz * vz;
+
+      const velDrop = Math.max(0, Math.abs(debris.prevVelocityY) - Math.abs(vy));
+      debris.prevVelocityY = vy;
+
+      if (speedSq < SETTLED_SPEED_SQ) {
+        debris.settledTime += dt;
+      } else {
+        debris.settledTime = 0;
+      }
+
+      // Count collapsed mass once it drops meaningfully, settles, or falls below core height.
+      if (
+        !debris.countedAsCollapsed &&
+        (debris.initialY - wy >= COLLAPSE_DROP_DELTA_M ||
+          wy < CORE_DROP_HEIGHT_M ||
+          debris.settledTime >= COLLAPSE_SETTLE_SECONDS)
+      ) {
+        debris.countedAsCollapsed = true;
+        newlyCollapsedVoxels += debris.voxelCount;
+      }
+
+      if (
+        !debris.countedCoresDropped &&
+        debris.coreVoxelCount > 0 &&
+        wy < CORE_DROP_HEIGHT_M
+      ) {
+        debris.countedCoresDropped = true;
+        newlyDroppedCores += debris.coreVoxelCount;
+      }
+
+      const impactForce = peakForceByBody.get(debris) ?? 0;
+      if (debris.shouldShatter(impactForce, velDrop)) {
+        debris.shattered = true;
+        toShatter.push({ debris, impactForce });
+      } else if (
+        debris.age > MAX_DEBRIS_AGE_SECONDS &&
+        debris.countedAsCollapsed &&
+        debris.settledTime > 8
+      ) {
+        // Keep the rendered mesh or recycle very old settled rubble if needed.
+        // Here we leave settled rubble until body cap is reached to preserve visual aftermath.
+        void wx;
+        void wz;
+      }
+    }
+
+    // 5. Process impact shatters outside main iteration.
+    for (let s = 0; s < toShatter.length; s++) {
+      const { debris, impactForce } = toShatter[s];
+      const pieces = debris.splitForShatter(grid);
+      const pos = debris.getWorldPosition();
+      const linVel = debris.getLinearVelocity();
+
+      // Transfer already-counted flags to avoid double counting collapsed voxels/cores.
+      const parentCountedCollapsed = debris.countedAsCollapsed;
+      const parentCountedCores = debris.countedCoresDropped;
+
+      const idx = this.bodies.indexOf(debris);
+      if (idx >= 0) {
+        this.bodies.splice(idx, 1);
+      }
+      this.bodyByHandle.delete(debris.body.handle);
+      debris.dispose(this.physicsWorld, this.scene);
+
+      let spawnedCount = 0;
+      for (let p = 0; p < pieces.length; p++) {
+        const piece = pieces[p];
+        const angle = (p / Math.max(1, pieces.length)) * Math.PI * 2;
+        const spread = 0.8 + Math.random() * 0.8;
+        const child = this.spawnDebrisBody(
+          piece,
+          grid,
+          this.nextClusterId++,
+          debris.generation + 1,
+          [
+            linVel[0] * 0.5 + Math.cos(angle) * spread,
+            Math.max(0.6, Math.abs(linVel[1]) * 0.25 + 0.5),
+            linVel[2] * 0.5 + Math.sin(angle) * spread,
+          ],
+          [
+            (Math.random() - 0.5) * 4.0,
+            (Math.random() - 0.5) * 3.0,
+            (Math.random() - 0.5) * 4.0,
+          ]
+        );
+        if (child) {
+          child.countedAsCollapsed = parentCountedCollapsed;
+          child.countedCoresDropped = parentCountedCores;
+          spawnedCount++;
+        }
+      }
+
+      const intensity = Math.min(1, Math.max(0.25, impactForce / 200));
+      gameEvents.emit('physics:shatter', {
+        clusterId: debris.id,
+        worldPos: pos,
+        material: debris.dominantMaterial,
+        intensity,
+        pieceCount: spawnedCount || pieces.length,
+      });
+    }
+
+    return {
+      newlyCollapsedVoxels,
+      newlyDroppedCores,
+      activeBodyCount: this.bodies.length,
+      activeTelegraphCount: this.telegraphs.length,
+    };
+  }
+
+  /**
+   * Computes a gentle knockback push vector for the player when standing near
+   * falling debris bodies.
+   */
+  getKnockbackAt(
+    playerPos: [number, number, number],
+    radius: number = 1.6
+  ): [number, number, number] {
+    let pushX = 0;
+    let pushY = 0;
+    let pushZ = 0;
+    const radiusSq = radius * radius;
+
+    for (let i = 0; i < this.bodies.length; i++) {
+      const debris = this.bodies[i];
+      const [bx, by, bz] = debris.getWorldPosition();
+      const dx = playerPos[0] - bx;
+      const dy = playerPos[1] - by;
+      const dz = playerPos[2] - bz;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > radiusSq || distSq < 1e-4) continue;
+
+      const [vx, vy, vz] = debris.getLinearVelocity();
+      const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
+      if (speed < 0.8) continue;
+
+      const dist = Math.sqrt(distSq);
+      const falloff = 1 - dist / radius;
+      const strength = Math.min(4.5, falloff * speed * 0.45);
+      pushX += (dx / dist) * strength;
+      pushY += Math.max(0, 0.35 * strength);
+      pushZ += (dz / dist) * strength;
+    }
+
+    return [pushX, pushY, pushZ];
+  }
+
+  reset(grid?: VoxelGrid): void {
+    if (grid) {
+      for (let i = 0; i < this.telegraphs.length; i++) {
+        grid.highlightStressVoxels(this.telegraphs[i].neckVoxels, false);
+      }
+    }
+    this.telegraphs.length = 0;
+    this.telegraphedVoxels.clear();
+
+    for (let i = 0; i < this.bodies.length; i++) {
+      this.bodies[i].dispose(this.physicsWorld, this.scene);
+    }
+    this.bodies.length = 0;
+    this.bodyByHandle.clear();
+    this.physicsWorld.clearDynamicBodies();
+    this.physicsWorld.markTerrainDirty();
+    this.nextClusterId = 1;
+    this.nextTelegraphId = 1;
+  }
+
+  dispose(): void {
+    this.reset();
+  }
+}
