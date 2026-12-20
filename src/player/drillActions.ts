@@ -2,6 +2,7 @@ import {
   VoxelMaterial,
   gameEvents,
   getMaterialSpec,
+  type ActiveUpgrades,
 } from '../core';
 import {
   raycastVoxels,
@@ -31,12 +32,14 @@ export interface DrillFrameState {
   burstReady: boolean;
   justBursted: boolean;
   brokenThisFrame: number;
+  overdriveRatio: number;
 }
 
 export class DrillActions {
   readonly reachM: number;
   readonly burstCooldownSec: number;
   private cooldownRemaining = 0;
+  private overdriveCharge = 0;
 
   constructor(
     reachM = DRILL_REACH_M,
@@ -48,6 +51,7 @@ export class DrillActions {
 
   resetCooldown(): void {
     this.cooldownRemaining = 0;
+    this.overdriveCharge = 0;
   }
 
   update(
@@ -55,20 +59,25 @@ export class DrillActions {
     grid: VoxelGrid | null,
     eyePos: [number, number, number],
     lookDir: [number, number, number],
-    input: DrillInputState
+    input: DrillInputState,
+    upgrades?: ActiveUpgrades
   ): DrillFrameState {
     const safeDt = Math.max(0, Math.min(dt, 0.05));
+    const effectiveBurstCooldown = upgrades?.seismicCharge
+      ? this.burstCooldownSec * 0.68
+      : this.burstCooldownSec;
     if (this.cooldownRemaining > 0) {
       this.cooldownRemaining = Math.max(0, this.cooldownRemaining - safeDt);
     }
 
     const burstReady = this.cooldownRemaining <= 0.0001;
     const burstCooldownRatio =
-      this.burstCooldownSec > 0
-        ? Math.min(1, Math.max(0, 1 - this.cooldownRemaining / this.burstCooldownSec))
+      effectiveBurstCooldown > 0
+        ? Math.min(1, Math.max(0, 1 - this.cooldownRemaining / effectiveBurstCooldown))
         : 1;
 
     if (!grid) {
+      this.overdriveCharge = Math.max(0, this.overdriveCharge - safeDt * 1.2);
       return {
         targetHit: null,
         isDrilling: input.primaryHeld,
@@ -79,6 +88,7 @@ export class DrillActions {
         burstReady,
         justBursted: false,
         brokenThisFrame: 0,
+        overdriveRatio: this.overdriveCharge,
       };
     }
 
@@ -93,14 +103,21 @@ export class DrillActions {
       justBursted = true;
       isHitting = true;
       hitMaterial = targetHit.material;
-      this.cooldownRemaining = this.burstCooldownSec;
+      this.cooldownRemaining = effectiveBurstCooldown;
+
+      const burstRadius = upgrades?.seismicCharge
+        ? BURST_BORE_RADIUS_M * 1.45
+        : BURST_BORE_RADIUS_M;
+      const burstDamage = upgrades?.seismicCharge
+        ? BURST_DAMAGE * 1.38
+        : BURST_DAMAGE;
 
       const hits = grid.carveSphere(
         targetHit.worldPos[0],
         targetHit.worldPos[1],
         targetHit.worldPos[2],
-        BURST_BORE_RADIUS_M,
-        BURST_DAMAGE
+        burstRadius,
+        burstDamage
       );
 
       for (let i = 0; i < hits.length; i++) {
@@ -140,7 +157,22 @@ export class DrillActions {
       const spec = getMaterialSpec(targetHit.material);
 
       if (spec.destructible && safeDt > 0) {
-        const dmg = safeDt * BASE_DRILL_DPS * spec.drillSpeedMultiplier;
+        let upgradeMult = 1.0;
+        if (
+          upgrades?.carbideBit &&
+          (targetHit.material === VoxelMaterial.Concrete ||
+            targetHit.material === VoxelMaterial.Rebar)
+        ) {
+          upgradeMult *= 1.45;
+        }
+        if (upgrades?.overdriveHammer) {
+          this.overdriveCharge = Math.min(1, this.overdriveCharge + safeDt / 1.5);
+          upgradeMult *= 1 + this.overdriveCharge * 0.6;
+        } else {
+          this.overdriveCharge = 0;
+        }
+
+        const dmg = safeDt * BASE_DRILL_DPS * spec.drillSpeedMultiplier * upgradeMult;
         const hits = grid.carveSphere(
           targetHit.worldPos[0],
           targetHit.worldPos[1],
@@ -184,9 +216,13 @@ export class DrillActions {
       }
     }
 
+    if (!isHitting) {
+      this.overdriveCharge = Math.max(0, this.overdriveCharge - safeDt * 1.2);
+    }
+
     const updatedRatio =
-      this.burstCooldownSec > 0
-        ? Math.min(1, Math.max(0, 1 - this.cooldownRemaining / this.burstCooldownSec))
+      effectiveBurstCooldown > 0
+        ? Math.min(1, Math.max(0, 1 - this.cooldownRemaining / effectiveBurstCooldown))
         : 1;
 
     return {
@@ -199,6 +235,7 @@ export class DrillActions {
       burstReady: this.cooldownRemaining <= 0.0001,
       justBursted,
       brokenThisFrame,
+      overdriveRatio: this.overdriveCharge,
     };
   }
 }

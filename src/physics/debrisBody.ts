@@ -10,8 +10,8 @@ import {
 } from './rapierWorld';
 
 export const MAX_COLLIDER_BOXES_PER_BODY = 24;
-export const MAX_SHATTER_GENERATION = 1;
-export const MIN_SHATTER_VOXELS = 16;
+export const MAX_SHATTER_GENERATION = 3;
+export const MIN_SHATTER_VOXELS = 10;
 
 let sharedDebrisMaterial: THREE.MeshStandardMaterial | null = null;
 
@@ -216,6 +216,9 @@ export class DebrisBody {
   hasShatteredCount = 0;
   prevVelocityY = 0;
   lastImpactSpeed = 0;
+  impactAudioCooldown = 0;
+  crumbleShedCooldown = 0.16;
+  crushTerrainCooldown = 0;
 
   private readonly geometry: THREE.BufferGeometry;
 
@@ -257,7 +260,7 @@ export class DebrisBody {
     this.massKg = Math.max(0.5, cluster.mass * 0.25);
 
     const boxes = buildClusterBoxes(cluster, voxels);
-    const contactThreshold = Math.max(12, this.massKg * 12);
+    const contactThreshold = Math.max(8, this.massKg * 8);
 
     const body = world.addDynamicCluster({
       position: worldPos,
@@ -309,8 +312,8 @@ export class DebrisBody {
   getShatterThresholdForce(): number {
     const spec = MATERIALS[this.dominantMaterial] ?? MATERIALS[VoxelMaterial.Concrete];
     // Sandstone shatters more easily; stone/rebar require much heavier impacts.
-    const hardnessFactor = 0.6 + spec.hardness * 1.1;
-    return Math.max(40, this.massKg * 34 * hardnessFactor);
+    const hardnessFactor = 0.52 + spec.hardness * 1.05;
+    return Math.max(30, this.massKg * 28 * hardnessFactor);
   }
 
   /**

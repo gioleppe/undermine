@@ -1,11 +1,18 @@
 import {
   ARCHETYPE_IDS,
+  CONTRACT_DEFS,
+  UPGRADE_DEFS,
+  getContractStars,
+  getNextRecommendedContract,
   getSeedRecord,
   getSettings,
   getTotalStars,
+  isUpgradeUnlocked,
   parseSeedCode,
+  updateSettings,
   type ArchetypeId,
   type SaveSettings,
+  type UpgradeId,
 } from '../core';
 import { generateRandomSeedCode } from './seedControls';
 import { pwaController } from './pwa';
@@ -387,6 +394,151 @@ const OVERLAY_CSS = `
   background: rgba(14, 116, 144, 0.18);
   border: 1px solid rgba(56, 189, 248, 0.35);
 }
+
+.um-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.um-tab-btn {
+  padding: 8px 6px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  background: #14181e;
+  color: #9ca3af;
+  border: 1px solid rgba(156, 163, 175, 0.25);
+}
+
+.um-tab-btn.is-active {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border-color: #f59e0b;
+}
+
+.um-contracts-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.um-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #9ca3af;
+  margin-bottom: 5px;
+}
+
+.um-tier-lock {
+  color: #f59e0b;
+}
+
+.um-contract-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.um-contract-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 9px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: #171b21;
+  color: #e5e7eb;
+  border: 1px solid rgba(156, 163, 175, 0.25);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.um-contract-card:hover:not(:disabled) {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: #1f252e;
+}
+
+.um-contract-card.is-selected {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.um-contract-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.um-contract-title {
+  font-size: 11px;
+  font-weight: 800;
+  color: #f9fafb;
+}
+
+.um-contract-seed {
+  font-size: 9px;
+  color: #9ca3af;
+  letter-spacing: 0.05em;
+}
+
+.um-contract-stars {
+  font-size: 11px;
+  color: #f59e0b;
+  letter-spacing: 0.08em;
+}
+
+.um-upgrade-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.um-upgrade-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  background: #171b21;
+  border: 1px solid rgba(156, 163, 175, 0.25);
+}
+
+.um-upgrade-card.is-unlocked {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.um-upgrade-card.is-locked {
+  opacity: 0.55;
+}
+
+.um-upgrade-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.um-upgrade-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f9fafb;
+}
+
+.um-upgrade-desc {
+  font-size: 10px;
+  color: #9ca3af;
+}
 `;
 
 function injectOverlayStyle(): void {
@@ -414,6 +566,7 @@ export class OverlayController {
   private settings: SaveSettings;
   private selectedArchetype: ArchetypeId = 'ARCH';
   private currentSeed = 'ARCH-4821';
+  private startTab: 'contracts' | 'freeplay' | 'upgrades' = 'contracts';
 
   constructor(callbacks: OverlayCallbacks, container?: HTMLElement | null) {
     this.callbacks = callbacks;
@@ -552,20 +705,89 @@ export class OverlayController {
     `;
   }
 
+  private renderContractsTab(totalStars: number): string {
+    const tiers = [1, 2, 3, 4] as const;
+    return `
+      <div class="um-contracts-scroll">
+        ${tiers
+          .map((tier) => {
+            const list = CONTRACT_DEFS.filter((c) => c.tier === tier);
+            const first = list[0];
+            const unlocked = totalStars >= first.unlockStars;
+            return `
+              <div>
+                <div class="um-tier-head">
+                  <span>${first.tierName}</span>
+                  <span class="um-tier-lock">${unlocked ? 'UNLOCKED' : `LOCKED · ★ ${first.unlockStars}`}</span>
+                </div>
+                <div class="um-contract-grid">
+                  ${list
+                    .map((c) => {
+                      const stars = getContractStars(c);
+                      const starText = '★'.repeat(stars) + '☆'.repeat(3 - stars);
+                      const selected = c.seedCode === this.currentSeed ? ' is-selected' : '';
+                      return `
+                        <button
+                          type="button"
+                          class="um-contract-card${selected}"
+                          data-contract-seed="${c.seedCode}"
+                          ${unlocked ? '' : 'disabled'}
+                        >
+                          <span class="um-contract-title">${this.escapeHtml(c.title)}</span>
+                          <span class="um-contract-seed">${c.seedCode}</span>
+                          <span class="um-contract-stars">${unlocked ? starText : `🔒 ★${c.unlockStars}`}</span>
+                        </button>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  private renderUpgradesTab(totalStars: number): string {
+    const disabled = new Set(this.settings.disabledUpgrades ?? []);
+    return `
+      <div class="um-upgrade-list">
+        ${UPGRADE_DEFS.map((u) => {
+          const unlocked = isUpgradeUnlocked(u.id, totalStars);
+          const enabled = unlocked && !disabled.has(u.id);
+          return `
+            <div class="um-upgrade-card ${unlocked ? 'is-unlocked' : 'is-locked'}">
+              <div class="um-upgrade-info">
+                <span class="um-upgrade-name">${this.escapeHtml(u.name)} · ★${u.requiredStars}</span>
+                <span class="um-upgrade-desc">${this.escapeHtml(u.summary)}</span>
+              </div>
+              ${
+                unlocked
+                  ? `<button type="button" class="um-btn" data-toggle-upgrade="${u.id}">${enabled ? 'ON' : 'OFF'}</button>`
+                  : `<span class="um-toggle-state">★ ${totalStars}/${u.requiredStars}</span>`
+              }
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
   private renderStart(): void {
     if (!this.backdrop) return;
+    this.settings = getSettings();
     const totalStars = getTotalStars();
+    const selectedContract = CONTRACT_DEFS.find((c) => c.seedCode === this.currentSeed);
+    const unlockedCount = UPGRADE_DEFS.filter((u) => isUpgradeUnlocked(u.id, totalStars)).length;
 
-    this.backdrop.innerHTML = `
-      <div class="um-panel" role="dialog" aria-modal="true" aria-label="UNDERMINE Start">
-        <div class="um-panel-header">
-          <div>
-            <h1 class="um-title">UNDERMINE</h1>
-            <p class="um-tagline">Read the load paths. Bore the weak substrate. Bring it down.</p>
-          </div>
-          <div class="um-total-stars">★ ${totalStars}</div>
-        </div>
-
+    let tabBody = '';
+    if (this.startTab === 'contracts') {
+      tabBody = this.renderContractsTab(totalStars);
+    } else if (this.startTab === 'upgrades') {
+      tabBody = this.renderUpgradesTab(totalStars);
+    } else {
+      tabBody = `
         <div class="um-section">
           <div class="um-section-label">Archetype Blueprint</div>
           <div class="um-arch-grid">${this.renderArchetypeButtons()}</div>
@@ -592,25 +814,86 @@ export class OverlayController {
           <div class="um-section-label">Settings</div>
           ${this.renderSettingsToggles()}
         </div>
+      `;
+    }
+
+    const startLabel =
+      this.startTab === 'contracts' && selectedContract
+        ? `Start Contract: ${selectedContract.title}`
+        : 'Start Demolition';
+
+    this.backdrop.innerHTML = `
+      <div class="um-panel" role="dialog" aria-modal="true" aria-label="UNDERMINE Start">
+        <div class="um-panel-header">
+          <div>
+            <h1 class="um-title">UNDERMINE</h1>
+            <p class="um-tagline">Read the load paths. Bore the weak substrate. Bring it down.</p>
+          </div>
+          <div class="um-total-stars">★ ${totalStars}</div>
+        </div>
+
+        <div class="um-tabs">
+          <button type="button" class="um-tab-btn${this.startTab === 'contracts' ? ' is-active' : ''}" data-start-tab="contracts">Contracts</button>
+          <button type="button" class="um-tab-btn${this.startTab === 'freeplay' ? ' is-active' : ''}" data-start-tab="freeplay">Free Play</button>
+          <button type="button" class="um-tab-btn${this.startTab === 'upgrades' ? ' is-active' : ''}" data-start-tab="upgrades">Upgrades (${unlockedCount}/4)</button>
+        </div>
+
+        ${tabBody}
 
         <button type="button" class="um-btn um-btn-primary" data-action="start-demolition">
-          Start Demolition
+          ${this.escapeHtml(startLabel)}
         </button>
 
         ${this.renderInstallControl()}
 
         <div class="um-footer-note">
-          WASD Move · Mouse Look · LMB Drill · RMB/E Burst · F Fullscreen · M Mute
+          WASD Move · Mouse Look · LMB Drill · RMB/E Burst · Q Scan · F Fullscreen · M Mute
         </div>
       </div>
     `;
 
     this.bindSeedAndSettingsHandlers();
+
+    this.backdrop.querySelectorAll<HTMLButtonElement>('[data-start-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.dataset.startTab as 'contracts' | 'freeplay' | 'upgrades' | undefined;
+        if (nextTab && nextTab !== this.startTab) {
+          this.startTab = nextTab;
+          this.renderStart();
+        }
+      });
+    });
+
+    this.backdrop.querySelectorAll<HTMLButtonElement>('[data-contract-seed]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const seed = btn.dataset.contractSeed;
+        if (!seed) return;
+        this.currentSeed = seed;
+        this.selectedArchetype = parseSeedCode(seed).archetype;
+        this.renderStart();
+      });
+    });
+
+    this.backdrop.querySelectorAll<HTMLButtonElement>('[data-toggle-upgrade]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.toggleUpgrade as UpgradeId | undefined;
+        if (!id) return;
+        const disabled = new Set(getSettings().disabledUpgrades ?? []);
+        if (disabled.has(id)) disabled.delete(id);
+        else disabled.add(id);
+        this.settings = updateSettings({ disabledUpgrades: Array.from(disabled) });
+        this.renderStart();
+      });
+    });
+
     const startBtn = this.backdrop.querySelector<HTMLButtonElement>(
       '[data-action="start-demolition"]'
     );
     startBtn?.addEventListener('click', () => {
-      const code = this.readNormalizedSeedInput();
+      const code =
+        this.startTab === 'freeplay'
+          ? this.readNormalizedSeedInput()
+          : this.currentSeed;
       this.callbacks.onStartSeed(code);
     });
   }
@@ -748,9 +1031,13 @@ export class OverlayController {
         </div>
 
         <div class="um-btn-grid">
-          <button type="button" class="um-btn um-btn-primary" data-action="next-seed">
-            Next Seed
-          </button>
+          ${(() => {
+            const nextContract = getNextRecommendedContract(totalStars);
+            if (nextContract && nextContract.seedCode !== stats.seedCode) {
+              return `<button type="button" class="um-btn um-btn-primary" data-action="next-contract" data-seed="${nextContract.seedCode}">Next: ${this.escapeHtml(nextContract.title)}</button>`;
+            }
+            return `<button type="button" class="um-btn um-btn-primary" data-action="next-seed">Next Seed</button>`;
+          })()}
           <button type="button" class="um-btn" data-action="retry-seed">
             Retry Seed
           </button>
@@ -758,12 +1045,18 @@ export class OverlayController {
             Keep Demolishing
           </button>
           <button type="button" class="um-btn" data-action="choose-archetype">
-            Choose Archetype
+            Contracts & Upgrades
           </button>
         </div>
       </div>
     `;
 
+    this.backdrop
+      .querySelector<HTMLButtonElement>('[data-action="next-contract"]')
+      ?.addEventListener('click', (e) => {
+        const seed = (e.currentTarget as HTMLButtonElement).dataset.seed;
+        if (seed) this.callbacks.onStartSeed(seed);
+      });
     this.backdrop
       .querySelector('[data-action="next-seed"]')
       ?.addEventListener('click', () => this.callbacks.onNextSeed(this.selectedArchetype));

@@ -272,6 +272,7 @@ export interface TouchControlsCallbacks {
   onPause: () => void;
   onReset: () => void;
   onNextSeed: () => void;
+  onScan?: () => void;
   onToggleFullscreen?: () => void;
   onUserGesture: () => void;
 }
@@ -375,6 +376,7 @@ export class TouchControls {
       <button type="button" class="um-touch-pill" data-touch-action="pause">PAUSE</button>
       <button type="button" class="um-touch-pill" data-touch-action="reset">RESET</button>
       <button type="button" class="um-touch-pill" data-touch-action="next">NEXT</button>
+      <button type="button" class="um-touch-pill" data-touch-action="scan" style="display:none">SCAN</button>
       <button type="button" class="um-touch-pill" data-touch-action="fullscreen" style="display:none">FULL</button>
     `;
     const handleTopbarAction = (target: HTMLButtonElement): void => {
@@ -383,6 +385,7 @@ export class TouchControls {
       if (action === 'pause') this.callbacks.onPause();
       else if (action === 'reset') this.callbacks.onReset();
       else if (action === 'next') this.callbacks.onNextSeed();
+      else if (action === 'scan') this.callbacks.onScan?.();
       else if (action === 'fullscreen') this.callbacks.onToggleFullscreen?.();
     };
     topbar.addEventListener('touchstart', (e) => {
@@ -453,6 +456,13 @@ export class TouchControls {
     if (!btn) return;
     btn.style.display = supported ? '' : 'none';
     btn.textContent = active ? 'EXIT' : 'FULL';
+  }
+
+  setScannerState(unlocked: boolean, ready: boolean): void {
+    const btn = this.touchLayer.querySelector<HTMLButtonElement>('[data-touch-action="scan"]');
+    if (!btn) return;
+    btn.style.display = unlocked ? '' : 'none';
+    btn.style.opacity = ready ? '1' : '0.45';
   }
 
   tryLockLandscape(): void {

@@ -292,17 +292,22 @@ export class DetachmentSystem {
       }
     }
 
-    // 4. Sync transforms, score collapsed mass/cores, and detect impact shatters.
+    // 4. Sync transforms, score collapsed mass/cores, shed crumble, crush weak terrain, and detect shatters.
     const toShatter: Array<{ debris: DebrisBody; impactForce: number }> = [];
+    let terrainCrushedAny = false;
 
     for (let i = this.bodies.length - 1; i >= 0; i--) {
       const debris = this.bodies[i];
       debris.age += dt;
+      if (debris.impactAudioCooldown > 0) debris.impactAudioCooldown = Math.max(0, debris.impactAudioCooldown - dt);
+      if (debris.crumbleShedCooldown > 0) debris.crumbleShedCooldown = Math.max(0, debris.crumbleShedCooldown - dt);
+      if (debris.crushTerrainCooldown > 0) debris.crushTerrainCooldown = Math.max(0, debris.crushTerrainCooldown - dt);
       debris.syncTransform();
 
       const [wx, wy, wz] = debris.getWorldPosition();
       const [vx, vy, vz] = debris.getLinearVelocity();
       const speedSq = vx * vx + vy * vy + vz * vz;
+      const speed = Math.sqrt(speedSq);
 
       const velDrop = Math.max(0, Math.abs(debris.prevVelocityY) - Math.abs(vy));
       debris.prevVelocityY = vy;
@@ -311,6 +316,21 @@ export class DetachmentSystem {
         debris.settledTime += dt;
       } else {
         debris.settledTime = 0;
+      }
+
+      // Mid-air & tumbling crumble shedding on fast-moving chunks
+      if (debris.voxelCount >= 12 && speed > 2.2 && debris.age > 0.12 && debris.crumbleShedCooldown <= 0) {
+        debris.crumbleShedCooldown = 0.16 + Math.random() * 0.18;
+        const spread = Math.min(1.4, Math.cbrt(debris.voxelCount) * 0.16);
+        gameEvents.emit('physics:crumble', {
+          worldPos: [
+            wx + (Math.random() - 0.5) * spread,
+            wy + (Math.random() - 0.5) * spread * 0.7,
+            wz + (Math.random() - 0.5) * spread,
+          ],
+          material: debris.dominantMaterial,
+          speed,
+        });
       }
 
       // Count collapsed mass once it drops meaningfully, settles, or falls below core height.
@@ -334,9 +354,61 @@ export class DetachmentSystem {
       }
 
       const impactForce = peakForceByBody.get(debris) ?? 0;
+
+      // Heavy falling chunks can crush/damage static weak voxels on hard impact (chain demolition)
+      if (
+        debris.voxelCount >= 28 &&
+        debris.massKg >= 10 &&
+        debris.crushTerrainCooldown <= 0 &&
+        debris.age > 0.18 &&
+        (impactForce >= debris.massKg * 18 || velDrop >= 2.8)
+      ) {
+        debris.crushTerrainCooldown = 0.35;
+        const crushRadius = Math.min(0.95, 0.38 + Math.cbrt(debris.voxelCount) * 0.08);
+        const crushDamage = Math.min(180, 45 + debris.massKg * 1.6);
+        const hits = grid.carveSphere(wx, Math.max(0.25, wy - crushRadius * 0.45), wz, crushRadius, crushDamage);
+        for (let h = 0; h < hits.length; h++) {
+          const hit = hits[h];
+          if (hit.broken) {
+            terrainCrushedAny = true;
+            gameEvents.emit('voxel:broken', {
+              x: hit.x,
+              y: hit.y,
+              z: hit.z,
+              material: hit.material,
+              worldPos: hit.worldPos,
+              byPlayer: false,
+            });
+          }
+        }
+      }
+
       if (debris.shouldShatter(impactForce, velDrop)) {
         debris.shattered = true;
         toShatter.push({ debris, impactForce });
+      } else if (
+        debris.impactAudioCooldown <= 0 &&
+        debris.age > 0.1 &&
+        (impactForce >= debris.massKg * 8 || velDrop >= 1.25)
+      ) {
+        // Non-shattering bounce/tumble impact sound & dust
+        debris.impactAudioCooldown = 0.14 + Math.random() * 0.08;
+        const intensity = Math.min(
+          1,
+          Math.max(
+            impactForce / Math.max(1, debris.massKg * 32),
+            velDrop / 5.5
+          )
+        );
+        if (intensity >= 0.14) {
+          gameEvents.emit('physics:impact', {
+            clusterId: debris.id,
+            worldPos: [wx, wy, wz],
+            material: debris.dominantMaterial,
+            intensity,
+            massKg: debris.massKg,
+          });
+        }
       } else if (
         debris.age > MAX_DEBRIS_AGE_SECONDS &&
         debris.countedAsCollapsed &&
@@ -347,6 +419,10 @@ export class DetachmentSystem {
         void wx;
         void wz;
       }
+    }
+
+    if (terrainCrushedAny) {
+      this.onVoxelsChanged(grid);
     }
 
     // 5. Process impact shatters outside main iteration.

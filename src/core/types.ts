@@ -141,6 +141,7 @@ export interface SeedRecord {
 export interface SaveSettings {
   muted: boolean;
   rubbleKnockback: boolean;
+  disabledUpgrades?: string[];
 }
 
 export interface SaveData {

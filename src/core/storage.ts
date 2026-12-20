@@ -49,6 +49,9 @@ export function loadSaveData(): SaveData {
         rubbleKnockback: Boolean(
           parsed.settings?.rubbleKnockback ?? DEFAULT_SETTINGS.rubbleKnockback
         ),
+        disabledUpgrades: Array.isArray(parsed.settings?.disabledUpgrades)
+          ? parsed.settings.disabledUpgrades.filter((v): v is string => typeof v === 'string')
+          : [],
       },
     };
   } catch {

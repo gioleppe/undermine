@@ -33,6 +33,18 @@ export interface GameEventMap {
     intensity: number;
     pieceCount: number;
   };
+  'physics:impact': {
+    clusterId: number;
+    worldPos: [number, number, number];
+    material: VoxelMaterial;
+    intensity: number;
+    massKg: number;
+  };
+  'physics:crumble': {
+    worldPos: [number, number, number];
+    material: VoxelMaterial;
+    speed: number;
+  };
   'goal:updated': {
     goals: GoalProgress[];
     collapsedRatio: number;

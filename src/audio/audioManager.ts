@@ -483,6 +483,77 @@ export class AudioManager {
     });
   }
 
+  private lastDebrisImpactMs = 0;
+  private lastCrumbleTickMs = 0;
+
+  playDebrisImpact(material: VoxelMaterial, intensity = 0.5, massKg = 10): void {
+    const now = performance.now();
+    if (now - this.lastDebrisImpactMs < 65) return;
+    this.lastDebrisImpactMs = now;
+
+    const clamped = Math.max(0.12, Math.min(1, intensity));
+    const massFactor = Math.max(0, Math.min(1, Math.log10(Math.max(1, massKg)) / 2.2));
+    // Larger chunks sound deeper; small rubble clatters higher
+    const basePitch = 1.28 - massFactor * 0.48;
+
+    this.playSprite('rubble_impact', {
+      volume: 0.2 + clamped * 0.48,
+      pitch: basePitch,
+      pitchJitter: 0.09,
+    });
+
+    // Layer material-matched masonry clatter on medium/strong hits
+    if (clamped >= 0.25) {
+      const chipSprite =
+        material === VoxelMaterial.Sandstone
+          ? 'chip_sandstone'
+          : material === VoxelMaterial.Rebar
+            ? 'rebar_ping'
+            : 'chip_concrete';
+      this.playSprite(chipSprite, {
+        volume: 0.16 + clamped * 0.28,
+        pitch: basePitch * 1.05,
+        pitchJitter: 0.12,
+      });
+    }
+
+    // Deep sub-thud for heavy slabs hitting hard
+    if (massKg >= 24 && clamped >= 0.55) {
+      this.playSprite('collapse_thud', {
+        volume: 0.24 + clamped * 0.32,
+        pitch: 0.82 + (1 - massFactor) * 0.2,
+        pitchJitter: 0.05,
+      });
+    }
+  }
+
+  playCrumbleTick(material: VoxelMaterial): void {
+    const now = performance.now();
+    if (now - this.lastCrumbleTickMs < 110) return;
+    this.lastCrumbleTickMs = now;
+
+    const chipSprite =
+      material === VoxelMaterial.Sandstone
+        ? 'chip_sandstone'
+        : material === VoxelMaterial.Rebar
+          ? 'rebar_ping'
+          : 'chip_concrete';
+    this.playSprite(chipSprite, {
+      volume: 0.14 + Math.random() * 0.1,
+      pitch: 1.15 + Math.random() * 0.3,
+      pitchJitter: 0.08,
+    });
+  }
+
+  playCascadeCombo(comboCount: number): void {
+    const step = Math.min(4, Math.max(0, comboCount - 2));
+    this.playSprite('ui_click', {
+      volume: 0.65,
+      pitch: 1.05 + step * 0.14,
+      pitchJitter: 0.02,
+    });
+  }
+
   playBurstBlast(): void {
     this.playSprite('burst_blast', { volume: 0.85, pitch: 1.0, pitchJitter: 0.04 });
   }

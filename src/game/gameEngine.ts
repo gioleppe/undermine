@@ -3,6 +3,7 @@ import {
   MATERIALS,
   VoxelMaterial,
   gameEvents,
+  getActiveUpgrades,
   getSettings,
   parseSeedCode,
   updateSettings,
@@ -93,6 +94,10 @@ export class GameEngine {
   private burstKeyPressed = false;
   private voxelsBrokenThisFrame = false;
   private burstFlash = 0;
+  private recentDropTimes: number[] = [];
+  private scanActiveRemaining = 0;
+  private scanCooldownRemaining = 0;
+  private scannedIndices: number[] = [];
   private hudUpdateAccum = 0;
 
   private readonly unsubscribers: Array<() => void> = [];
@@ -204,6 +209,9 @@ export class GameEngine {
           this.audio.playUiClick();
           this.loadSeed(generateRandomSeedCode(this.currentLevel?.config.archetype), true);
         },
+        onScan: () => {
+          this.triggerStructuralScan();
+        },
         onToggleFullscreen: () => {
           this.audio.playUiClick();
           void pwaController.toggleFullscreen(true);
@@ -300,13 +308,45 @@ export class GameEngine {
         if (ev.voxelCount >= 250) {
           this.hud.showToast(`MASSIVE COLLAPSE: ${ev.voxelCount.toLocaleString()} VOXELS`, 'amber');
         }
+        // Cascade combo tracking (2+ significant detachments within 3.2s)
+        if (ev.voxelCount >= 20) {
+          const nowSec = performance.now() / 1000;
+          this.recentDropTimes = this.recentDropTimes.filter((t) => nowSec - t <= 3.2);
+          this.recentDropTimes.push(nowSec);
+          if (this.recentDropTimes.length >= 2) {
+            const count = this.recentDropTimes.length;
+            const label =
+              count >= 4
+                ? `${count}× CATACLYSM CASCADE!`
+                : count === 3
+                  ? `3× STRUCTURAL CASCADE!`
+                  : `2× CHAIN COLLAPSE!`;
+            this.hud.showToast(label, 'green');
+            this.audio.playCascadeCombo(count);
+          }
+        }
         this.session?.onDetachment(ev);
       }),
       gameEvents.on('physics:shatter', (ev) => {
-        this.audio.playRubbleImpact(ev.intensity);
+        this.audio.playDebrisImpact(ev.material, Math.max(0.55, ev.intensity), 28);
         this.particles.spawnVoxelChips(ev.worldPos, ev.material, Math.min(18, ev.pieceCount * 3), 1.3);
         this.particles.spawnCollapseDust(ev.worldPos, 8);
         this.cameraShake.addTrauma(Math.min(0.4, ev.intensity * 0.25));
+      }),
+      gameEvents.on('physics:impact', (ev) => {
+        this.audio.playDebrisImpact(ev.material, ev.intensity, ev.massKg);
+        const spec = MATERIALS[ev.material];
+        this.particles.spawnVoxelChips(ev.worldPos, ev.material, Math.max(2, Math.round(ev.intensity * 6)), 0.85);
+        this.particles.spawnDustPuff(ev.worldPos, spec.colorHex, Math.max(1, Math.round(ev.intensity * 4)), 0.85);
+        if (ev.massKg >= 18 && ev.intensity >= 0.45) {
+          this.cameraShake.addTrauma(Math.min(0.22, ev.intensity * 0.16));
+        }
+      }),
+      gameEvents.on('physics:crumble', (ev) => {
+        this.audio.playCrumbleTick(ev.material);
+        const spec = MATERIALS[ev.material];
+        this.particles.spawnVoxelChips(ev.worldPos, ev.material, 2, 0.7);
+        this.particles.spawnDustPuff(ev.worldPos, spec.colorHex, 1, 0.55);
       }),
       gameEvents.on('level:cleared', (ev) => {
         this.audio.playLevelClear();
@@ -386,6 +426,11 @@ export class GameEngine {
         return;
       }
 
+      if (e.code === 'KeyQ' && this.overlay.getMode() === 'hidden') {
+        this.triggerStructuralScan();
+        return;
+      }
+
       if (e.code === 'KeyE' && this.overlay.getMode() === 'hidden') {
         this.burstKeyPressed = true;
       }
@@ -450,6 +495,10 @@ export class GameEngine {
     this.lmbDown = false;
     this.rmbPressed = false;
     this.burstKeyPressed = false;
+    this.recentDropTimes = [];
+    this.scanActiveRemaining = 0;
+    this.scanCooldownRemaining = 0;
+    this.scannedIndices = [];
 
     this.meshManager.rebuildAll(this.currentGrid);
     this.physicsWorld.syncTerrainColliders(this.currentGrid, true);
@@ -466,6 +515,41 @@ export class GameEngine {
 
     if (enterPlay) {
       this.resumePlay();
+    }
+  }
+
+  private triggerStructuralScan(): void {
+    const upgrades = getActiveUpgrades();
+    if (!upgrades.structuralScanner || !this.currentGrid) return;
+    if (this.scanCooldownRemaining > 0) return;
+
+    // Clear previous scan highlights if any
+    if (this.scannedIndices.length > 0) {
+      this.currentGrid.highlightStressVoxels(this.scannedIndices, false);
+    }
+
+    const grid = this.currentGrid;
+    const found: number[] = [];
+    const maxY = Math.min(grid.height - 1, 18);
+    for (let y = 1; y <= maxY; y++) {
+      for (let z = 0; z < grid.depth; z++) {
+        for (let x = 0; x < grid.width; x++) {
+          const idx = grid.index(x, y, z);
+          const mat = grid.materials[idx] as VoxelMaterial;
+          if (mat === VoxelMaterial.Sandstone || mat === VoxelMaterial.Keystone) {
+            found.push(idx);
+          }
+        }
+      }
+    }
+
+    if (found.length > 0) {
+      grid.highlightStressVoxels(found, true);
+      this.scannedIndices = found;
+      this.scanActiveRemaining = 3.5;
+      this.scanCooldownRemaining = 6.5;
+      this.audio.playUiClick();
+      this.hud.showToast('LOAD SCANNER: WEAK SUBSTRATE HIGHLIGHTED', 'amber');
     }
   }
 
@@ -535,15 +619,44 @@ export class GameEngine {
       const eyePos: [number, number, number] = [eye.x, eye.y, eye.z];
       const lookDir: [number, number, number] = [dir.x, dir.y, dir.z];
       const touchDrilling = isTouch && this.touchControls.getState().drilling;
-      const drillState = this.drillActions.update(dt, this.currentGrid, eyePos, lookDir, {
-        primaryHeld: controlsActive && (this.lmbDown || touchDrilling),
-        burstPressed: controlsActive && (this.rmbPressed || this.burstKeyPressed),
-      });
+      const activeUpgrades = getActiveUpgrades();
+      const drillState = this.drillActions.update(
+        dt,
+        this.currentGrid,
+        eyePos,
+        lookDir,
+        {
+          primaryHeld: controlsActive && (this.lmbDown || touchDrilling),
+          burstPressed: controlsActive && (this.rmbPressed || this.burstKeyPressed),
+        },
+        activeUpgrades
+      );
       this.rmbPressed = false;
       this.burstKeyPressed = false;
 
+      // Update Structural Scanner pulse & cooldown
+      if (this.scanCooldownRemaining > 0) {
+        this.scanCooldownRemaining = Math.max(0, this.scanCooldownRemaining - dt);
+      }
+      if (this.scanActiveRemaining > 0) {
+        this.scanActiveRemaining = Math.max(0, this.scanActiveRemaining - dt);
+        if (this.scanActiveRemaining === 0 && this.scannedIndices.length > 0) {
+          this.currentGrid.highlightStressVoxels(this.scannedIndices, false);
+          this.scannedIndices = [];
+        }
+      }
+
       if (isTouch) {
         this.touchControls.setBurstReady(drillState.burstReady);
+        this.touchControls.setScannerState(
+          activeUpgrades.structuralScanner,
+          this.scanCooldownRemaining <= 0
+        );
+      }
+
+      // Overdrive Hammer extra sparks when ramped up
+      if (drillState.isHitting && drillState.targetHit && drillState.overdriveRatio > 0.35 && Math.random() < drillState.overdriveRatio * 0.6) {
+        this.sparks.spawnSparks(drillState.targetHit.worldPos, [0, 1, 0], 4, 0xffc857);
       }
 
       isDrilling = drillState.isDrilling;
