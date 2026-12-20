@@ -180,11 +180,84 @@ const TOUCH_CSS = `
   bottom: max(16px, env(safe-area-inset-bottom));
   display: grid;
   grid-template-columns: 64px 86px;
-  grid-template-rows: 58px 86px;
+  grid-template-rows: auto 58px 86px;
   gap: 10px;
   align-items: center;
   justify-items: center;
   pointer-events: none;
+}
+
+.um-c4-touch-row {
+  grid-column: 1 / span 2;
+  grid-row: 1;
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+  pointer-events: none;
+}
+
+.um-c4-touch-row.is-visible {
+  display: flex;
+}
+
+.um-btn-c4 {
+  height: 38px;
+  min-width: 72px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  border-color: #f59e0b;
+  background: rgba(180, 83, 9, 0.34);
+  color: #fef3c7;
+  white-space: nowrap;
+}
+
+.um-btn-c4.is-empty {
+  opacity: 0.45;
+  border-color: rgba(156, 163, 175, 0.35);
+}
+
+.um-btn-c4:active {
+  transform: scale(0.95);
+}
+
+.um-btn-det {
+  height: 38px;
+  min-width: 68px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  border-color: rgba(156, 163, 175, 0.38);
+  background: rgba(20, 23, 28, 0.72);
+  color: #9ca3af;
+  white-space: nowrap;
+}
+
+.um-btn-det.is-armed {
+  border-color: #fca5a5;
+  background: rgba(220, 38, 38, 0.85);
+  color: #fff7ed;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.85);
+  animation: um-det-pulse 750ms ease-in-out infinite alternate;
+}
+
+.um-btn-det:active {
+  transform: scale(0.95);
+}
+
+@keyframes um-det-pulse {
+  from {
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.65);
+    border-color: #f87171;
+    background: rgba(220, 38, 38, 0.82);
+  }
+  to {
+    box-shadow: 0 0 20px rgba(251, 191, 36, 0.95);
+    border-color: #fde68a;
+    background: rgba(234, 88, 12, 0.9);
+  }
 }
 
 .um-touch-btn {
@@ -205,7 +278,7 @@ const TOUCH_CSS = `
 
 .um-btn-drill {
   grid-column: 2;
-  grid-row: 2;
+  grid-row: 3;
   width: 84px;
   height: 84px;
   border-radius: 50%;
@@ -223,7 +296,7 @@ const TOUCH_CSS = `
 
 .um-btn-burst {
   grid-column: 1;
-  grid-row: 2;
+  grid-row: 3;
   width: 62px;
   height: 62px;
   border-radius: 50%;
@@ -244,7 +317,7 @@ const TOUCH_CSS = `
 
 .um-btn-jump {
   grid-column: 2;
-  grid-row: 1;
+  grid-row: 2;
   width: 62px;
   height: 48px;
   border-radius: 10px;
@@ -258,7 +331,7 @@ const TOUCH_CSS = `
 
 .um-btn-auto {
   grid-column: 1;
-  grid-row: 1;
+  grid-row: 2;
   width: 62px;
   height: 48px;
   border-radius: 10px;
@@ -344,6 +417,8 @@ export interface TouchControlsCallbacks {
   onLookDelta: (dx: number, dy: number) => void;
   onJump: () => void;
   onBurst: () => void;
+  onPlantC4?: () => void;
+  onDetonateC4?: () => void;
   onAutoDrillToggle?: (enabled: boolean) => void;
   onPause: () => void;
   onReset: () => void;
@@ -381,6 +456,9 @@ export class TouchControls {
   private readonly burstBtn: HTMLButtonElement;
   private readonly jumpBtn: HTMLButtonElement;
   private readonly autoDrillBtn: HTMLButtonElement;
+  private readonly c4Row: HTMLDivElement;
+  private readonly c4Btn: HTMLButtonElement;
+  private readonly detBtn: HTMLButtonElement;
 
   private playingVisible = false;
   private portraitBlocked = false;
@@ -455,6 +533,21 @@ export class TouchControls {
     const actions = document.createElement('div');
     actions.className = 'um-action-cluster';
 
+    this.c4Row = document.createElement('div');
+    this.c4Row.className = 'um-c4-touch-row';
+
+    this.c4Btn = document.createElement('button');
+    this.c4Btn.type = 'button';
+    this.c4Btn.className = 'um-touch-btn um-btn-c4';
+    this.c4Btn.textContent = 'C4 · 0';
+
+    this.detBtn = document.createElement('button');
+    this.detBtn.type = 'button';
+    this.detBtn.className = 'um-touch-btn um-btn-det';
+    this.detBtn.textContent = 'DET';
+
+    this.c4Row.append(this.c4Btn, this.detBtn);
+
     this.autoDrillBtn = document.createElement('button');
     this.autoDrillBtn.type = 'button';
     this.autoDrillBtn.className = 'um-touch-btn um-btn-auto';
@@ -476,7 +569,7 @@ export class TouchControls {
     this.drillBtn.className = 'um-touch-btn um-btn-drill';
     this.drillBtn.textContent = 'DRILL';
 
-    actions.append(this.autoDrillBtn, this.jumpBtn, this.burstBtn, this.drillBtn);
+    actions.append(this.c4Row, this.autoDrillBtn, this.jumpBtn, this.burstBtn, this.drillBtn);
 
     const topbar = document.createElement('div');
     topbar.className = 'um-touch-topbar';
@@ -574,6 +667,16 @@ export class TouchControls {
     if (!btn) return;
     btn.style.display = unlocked ? '' : 'none';
     btn.style.opacity = ready ? '1' : '0.45';
+  }
+
+  setC4State(unlocked: boolean, available: number, planted: number): void {
+    this.c4Row.classList.toggle('is-visible', unlocked);
+    const avail = Math.max(0, Math.floor(available));
+    const count = Math.max(0, Math.floor(planted));
+    this.c4Btn.textContent = `C4 · ${avail}`;
+    this.c4Btn.classList.toggle('is-empty', avail <= 0);
+    this.detBtn.textContent = count > 0 ? `DET (${count})` : 'DET';
+    this.detBtn.classList.toggle('is-armed', count > 0);
   }
 
   tryLockLandscape(): void {
@@ -765,6 +868,22 @@ export class TouchControls {
       e.stopPropagation();
       this.callbacks.onUserGesture();
       this.callbacks.onJump();
+    }, { passive: false });
+
+    // C4 plant tap button
+    this.c4Btn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onUserGesture();
+      this.callbacks.onPlantC4?.();
+    }, { passive: false });
+
+    // DET detonate tap button
+    this.detBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onUserGesture();
+      this.callbacks.onDetonateC4?.();
     }, { passive: false });
 
     // AUTO-DRILL toggle button

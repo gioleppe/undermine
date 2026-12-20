@@ -13,7 +13,7 @@ import {
 import { loadVoxBinCatalog, VoxelChunkMeshManager, VoxelGrid } from '../voxel';
 import { DetachmentSystem, RapierPhysicsWorld } from '../physics';
 import { generateLevel, type GeneratedLevel } from '../procgen';
-import { DrillActions, DrillViewmodel, FpsController } from '../player';
+import { C4System, DrillActions, DrillViewmodel, FpsController } from '../player';
 import { CameraShake, ParticleSystem, SparkSystem } from '../fx';
 import { AudioManager } from '../audio';
 import {
@@ -71,6 +71,7 @@ export class GameEngine {
   private fpsController!: FpsController;
   private drillViewmodel!: DrillViewmodel;
   private drillActions!: DrillActions;
+  private c4System!: C4System;
   private particles!: ParticleSystem;
   private sparks!: SparkSystem;
   private cameraShake!: CameraShake;
@@ -101,6 +102,7 @@ export class GameEngine {
   private scannedIndices: number[] = [];
   private hudUpdateAccum = 0;
   private reconcileAccum = 0;
+  private resumingUntil = 0;
 
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -131,6 +133,7 @@ export class GameEngine {
     this.fpsController = new FpsController(this.sceneSetup.camera, this.sceneSetup.renderer.domElement);
     this.drillViewmodel = new DrillViewmodel(this.sceneSetup.camera);
     this.drillActions = new DrillActions();
+    this.c4System = new C4System(this.sceneSetup.scene, this.sceneSetup.camera, null, gameEvents);
 
     this.particles = new ParticleSystem();
     this.sparks = new SparkSystem();
@@ -160,6 +163,17 @@ export class GameEngine {
           this.audio.playUiClick();
           const nextArch = archetype ?? this.currentLevel?.config.archetype;
           this.loadSeed(generateRandomSeedCode(nextArch), true);
+        },
+        onOpenContracts: () => {
+          this.audio.unlock();
+          this.audio.playUiClick();
+          if (this.currentLevel) {
+            this.overlay.showStart(
+              this.currentLevel.config.seedCode,
+              this.currentLevel.config.archetype,
+              true
+            );
+          }
         },
         onToggleMute: () => {
           this.audio.unlock();
@@ -220,6 +234,12 @@ export class GameEngine {
         },
         onScan: () => {
           this.triggerStructuralScan();
+        },
+        onPlantC4: () => {
+          this.plantC4();
+        },
+        onDetonateC4: () => {
+          this.detonateC4();
         },
         onToggleFullscreen: () => {
           this.audio.playUiClick();
@@ -301,6 +321,12 @@ export class GameEngine {
         this.audio.playBurstBlast();
         this.particles.spawnDustPuff(ev.worldPos, 0xc9bca4, 10, 1.4);
         this.sparks.spawnSparks(ev.worldPos, ev.direction, 18, 0xffb347);
+      }),
+      gameEvents.on('c4:detonated', (ev) => {
+        this.burstFlash = 1.0;
+        this.cameraShake.addTrauma(0.82);
+        this.particles.spawnCollapseDust(ev.worldPos, 20);
+        this.sparks.spawnSparks(ev.worldPos, [0, 1, 0], 26, 0xff8c2b);
       }),
       gameEvents.on('physics:stress', (ev) => {
         this.audio.playStressCreak();
@@ -442,6 +468,16 @@ export class GameEngine {
         return;
       }
 
+      if (e.code === 'KeyG' && this.overlay.getMode() === 'hidden') {
+        this.plantC4();
+        return;
+      }
+
+      if (e.code === 'KeyX' && this.overlay.getMode() === 'hidden') {
+        this.detonateC4();
+        return;
+      }
+
       if (e.code === 'KeyE' && this.overlay.getMode() === 'hidden') {
         this.burstKeyPressed = true;
       }
@@ -452,6 +488,10 @@ export class GameEngine {
       if (!locked) {
         this.lmbDown = false;
         this.audio.setDrillState(false, false, VoxelMaterial.Air);
+        // Ignore stale unlock events fired right after resumePlay() (e.g. from Victory screen exitPointerLock)
+        if (performance.now() < this.resumingUntil) {
+          return;
+        }
         if (this.overlay.getMode() === 'hidden' && this.currentLevel) {
           this.overlay.showPause(
             this.currentLevel.config.seedCode,
@@ -460,6 +500,7 @@ export class GameEngine {
           this.hud.setVisible(false);
         }
       } else {
+        this.resumingUntil = 0;
         this.overlay.hide();
         this.hud.setVisible(true);
       }
@@ -499,6 +540,8 @@ export class GameEngine {
 
     // Reset physics, FX, and mesher
     this.detachment.reset(this.currentGrid);
+    this.c4System.setGrid(this.currentGrid);
+    this.c4System.clearCharges();
     this.particles.clear();
     this.sparks.clear();
     this.cameraShake.reset();
@@ -565,11 +608,44 @@ export class GameEngine {
     }
   }
 
+  private plantC4(): void {
+    const state = this.c4System.getState();
+    if (!state.unlocked) {
+      this.hud.showToast('UNLOCK C4 DEMOLITION PACK AT 20★', 'amber');
+      return;
+    }
+    if (state.availableCharges <= 0) {
+      this.hud.showToast(
+        state.plantedCount > 0 ? 'NO CHARGES LEFT — PRESS [X] TO DETONATE' : 'C4 RECHARGING...',
+        'amber'
+      );
+      return;
+    }
+    const planted = this.c4System.plant();
+    if (planted) {
+      const next = this.c4System.getState();
+      this.hud.showToast(`C4 ARMED (${next.plantedCount}) — PRESS [X] TO DETONATE`, 'amber');
+    } else {
+      this.hud.showToast('AIM CLOSER AT DESTRUCTIBLE STRUCTURE', 'amber');
+    }
+  }
+
+  private detonateC4(): void {
+    const state = this.c4System.getState();
+    if (!state.unlocked || state.plantedCount === 0) return;
+    const broken = this.c4System.detonateAll();
+    if (broken > 0) {
+      this.voxelsBrokenThisFrame = true;
+      this.hud.showToast(`C4 DETONATED · ${broken} VOXELS BREACHED`, 'green');
+    }
+  }
+
   resumePlay(): void {
     this.audio.unlock();
     if (this.session?.cleared) {
       this.session.sandboxContinue = true;
     }
+    this.resumingUntil = performance.now() + 900;
     this.overlay.hide();
     this.hud.setVisible(true);
     if (this.touchControls.isEnabled()) {
@@ -581,6 +657,12 @@ export class GameEngine {
       }
     } else {
       this.fpsController.requestPointerLock();
+      // If browser cooldown rejected pointer lock, let user click canvas to lock without bouncing back to Pause
+      window.setTimeout(() => {
+        if (!this.disposed && this.overlay.getMode() === 'hidden' && !this.fpsController.isLocked) {
+          this.hud.showToast('CLICK SCREEN TO RESUME AIMING', 'amber');
+        }
+      }, 220);
     }
   }
 
@@ -669,6 +751,17 @@ export class GameEngine {
         );
       }
 
+      this.c4System.update(dt);
+      const c4State = this.c4System.getState();
+      this.hud.setC4State(c4State);
+      if (isTouch) {
+        this.touchControls.setC4State(
+          c4State.unlocked,
+          c4State.availableCharges,
+          c4State.plantedCount
+        );
+      }
+
       // Overdrive Hammer extra sparks when ramped up
       if (drillState.isHitting && drillState.targetHit && drillState.overdriveRatio > 0.35 && Math.random() < drillState.overdriveRatio * 0.6) {
         this.sparks.spawnSparks(drillState.targetHit.worldPos, [0, 1, 0], 4, 0xffc857);
@@ -682,6 +775,7 @@ export class GameEngine {
       this.audio.setDrillState(isDrilling, isHitting, hitMaterial);
 
       const targetMat = drillState.targetHit ? drillState.targetHit.material : VoxelMaterial.Air;
+      this.hud.setAimedMaterial(targetMat);
       this.hud.updateTarget(
         targetMat,
         isHitting,
@@ -859,6 +953,7 @@ export class GameEngine {
     this.unsubscribers.length = 0;
 
     this.detachment.dispose();
+    this.c4System.dispose();
     this.physicsWorld.dispose();
     this.meshManager.dispose();
     this.fpsController.dispose();

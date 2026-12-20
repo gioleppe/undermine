@@ -5,6 +5,8 @@ export {
 export { buildPavilionArchetype } from './archetypes/pavilion';
 export { buildBunkerArchetype } from './archetypes/bunker';
 export { buildBridgeArchetype } from './archetypes/bridge';
+export { buildTowerArchetype } from './archetypes/tower';
+export { buildFortressArchetype } from './archetypes/fortress';
 export {
   validateLevel,
   PLAYER_REACH_MAX_Y,

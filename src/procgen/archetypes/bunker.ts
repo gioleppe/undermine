@@ -36,7 +36,10 @@ export function buildBunkerArchetype(
   rng: SeededRng,
   modules: Record<string, VoxBinModuleData>
 ): ArchetypeBuildResult {
-  const lShape = rng.chance(0.4);
+  const bunkerVariant = rng.pick(['rectangular', 'l_shape', 'citadel_slab'] as const);
+  const roofStyle = rng.pick(['flat', 'stepped', 'parapet'] as const);
+  const armoredReinforce = bunkerVariant === 'citadel_slab' || rng.chance(0.35);
+  const lShape = bunkerVariant === 'l_shape';
   const shellW = rng.int(42, 50);
   const shellD = rng.int(34, 42);
   const wallH = rng.int(18, 22);
@@ -45,7 +48,7 @@ export function buildBunkerArchetype(
 
   const [width, height, depth] = clampGridSize(
     shellW + pad * 2,
-    wallH + 14 + (rng.chance(0.5) ? 6 : 0),
+    wallH + 14 + (roofStyle !== 'flat' || rng.chance(0.5) ? 8 : 0),
     shellD + pad * 2
   );
 
@@ -177,6 +180,33 @@ export function buildBunkerArchetype(
   grid.fillBox(x0, roofY + 1, z0, x1, Math.min(height - 3, roofY + 4), z1, mainMat);
   if (lShape) {
     grid.fillBox(x1 - cutW + 1, roofY, z0, x1, height - 1, z0 + cutD - 1, VoxelMaterial.Air);
+  }
+
+  // Roof style variations
+  const roofDeckTop = Math.min(height - 3, roofY + 4);
+  if (roofStyle === 'stepped' && roofDeckTop + 3 < height) {
+    grid.fillBox(x0 + 5, roofDeckTop, z0 + 5, x1 - 5, roofDeckTop + 2, z1 - 5, accentMat);
+    if (lShape) {
+      grid.fillBox(x1 - cutW + 1, roofDeckTop, z0, x1, height - 1, z0 + cutD - 1, VoxelMaterial.Air);
+    }
+  } else if (roofStyle === 'parapet' && roofDeckTop + 2 < height) {
+    for (let x = x0; x <= x1; x += 4) {
+      if (!lShape || x < x1 - cutW) {
+        grid.fillBox(x, roofDeckTop + 1, z0, Math.min(x1, x + 1), roofDeckTop + 2, z0 + 1, accentMat);
+      }
+      grid.fillBox(x, roofDeckTop + 1, z1 - 1, Math.min(x1, x + 1), roofDeckTop + 2, z1, accentMat);
+    }
+  }
+
+  // Optional ArmoredSteel corner bastion collars & upper tie-band on reinforced variants
+  if (armoredReinforce) {
+    const collarY = Math.min(bastionY - 3, 12);
+    grid.fillBox(x0, collarY, frontZ - 1, x0 + wallT + 1, collarY + 2, z1, VoxelMaterial.ArmoredSteel);
+    grid.fillBox(x1 - wallT - 1, collarY, frontZ - 1, x1, collarY + 2, z1, VoxelMaterial.ArmoredSteel);
+    grid.fillBox(x0, collarY, z0, x0 + wallT + 1, collarY + 2, z0 + wallT + 1, VoxelMaterial.ArmoredSteel);
+    if (!lShape) {
+      grid.fillBox(x1 - wallT - 1, collarY, z0, x1, collarY + 2, z0 + wallT + 1, VoxelMaterial.ArmoredSteel);
+    }
   }
 
   // Weak sandstone strata band near base of exterior walls (bypassable around rebar)

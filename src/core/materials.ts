@@ -6,6 +6,7 @@ export enum VoxelMaterial {
   Stone = 4,
   Rebar = 5,
   Keystone = 6,
+  ArmoredSteel = 7,
 }
 
 export interface MaterialSpec {
@@ -17,6 +18,8 @@ export interface MaterialSpec {
   colorHex: number;
   drillSpeedMultiplier: number;
   destructible: boolean;
+  /** If true, standard drilling barely scratches it; C4 or heavy blasts breach it cleanly. */
+  blastResistant?: boolean;
   audioPitch: number;
   chipSprite: string;
   sparks: boolean;
@@ -113,6 +116,20 @@ export const MATERIALS: Record<VoxelMaterial, MaterialSpec> = {
     audioPitch: 1.18,
     chipSprite: 'chip_concrete',
     sparks: false,
+  },
+  [VoxelMaterial.ArmoredSteel]: {
+    id: VoxelMaterial.ArmoredSteel,
+    name: 'Armored Steel',
+    hp: 255,
+    density: 4.5,
+    hardness: 1.0,
+    colorHex: 0x3b4d63,
+    drillSpeedMultiplier: 0.08,
+    destructible: true,
+    blastResistant: true,
+    audioPitch: 1.7,
+    chipSprite: 'chip_rebar',
+    sparks: true,
   },
 };
 

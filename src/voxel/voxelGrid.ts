@@ -289,6 +289,7 @@ export class VoxelGrid {
       [VoxelMaterial.Stone]: 0,
       [VoxelMaterial.Rebar]: 0,
       [VoxelMaterial.Keystone]: 0,
+      [VoxelMaterial.ArmoredSteel]: 0,
     };
     const mats = this.materials;
     for (let i = 0; i < mats.length; i++) {

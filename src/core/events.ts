@@ -69,6 +69,16 @@ export interface GameEventMap {
     direction: [number, number, number];
     brokenCount: number;
   };
+  'c4:planted': {
+    worldPos: [number, number, number];
+    plantedCount: number;
+    maxCharges: number;
+  };
+  'c4:detonated': {
+    worldPos: [number, number, number];
+    radius: number;
+    brokenCount: number;
+  };
   'audio:mute': {
     muted: boolean;
   };

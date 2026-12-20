@@ -36,7 +36,10 @@ export function buildBridgeArchetype(
   rng: SeededRng,
   modules: Record<string, VoxBinModuleData>
 ): ArchetypeBuildResult {
-  const spanCount = rng.pick([2, 3] as const);
+  const bridgeVariant = rng.pick(['viaduct', 'fortified', 'aqueduct'] as const);
+  const spanCount = bridgeVariant === 'aqueduct' ? 3 : rng.pick([2, 3] as const);
+  const armoredPiers = bridgeVariant === 'fortified' || rng.chance(0.3);
+  const crenelatedParapet = bridgeVariant === 'fortified' || rng.chance(0.4);
   const pierW = 16;
   const pierD = 12;
   const pierSpacing = spanCount === 3 ? rng.int(22, 24) : rng.int(26, 30);
@@ -91,6 +94,18 @@ export function buildBridgeArchetype(
       }
     }
 
+    // Optional ArmoredSteel mid-pier collar ring on fortified high-seed bridges
+    if (armoredPiers) {
+      const collarY = Math.max(10, Math.min(pierH - 4, seamY + 5));
+      grid.fillBox(px, collarY, pierZ, px + pierW - 1, collarY + 1, pierZ + pierD - 1, VoxelMaterial.ArmoredSteel);
+    }
+
+    // Optional pier base buttress spurs on viaduct/fortified variants
+    if (bridgeVariant !== 'aqueduct' && (i === 0 || i === spanCount) && rng.chance(0.65)) {
+      grid.fillBox(px + 3, 2, pierZ - 2, px + pierW - 4, 8, pierZ, VoxelMaterial.Stone);
+      grid.fillBox(px + 3, 2, pierZ + pierD - 1, px + pierW - 4, 8, pierZ + pierD + 1, VoxelMaterial.Stone);
+    }
+
     loadZones.push([px + Math.floor(pierW / 2), 6, pierZ + Math.floor(pierD / 2)]);
   }
 
@@ -127,10 +142,16 @@ export function buildBridgeArchetype(
   grid.fillBox(0, deckY, 0, startX - 1, height - 1, depth - 1, VoxelMaterial.Air);
   grid.fillBox(startX + deckW, deckY, 0, width - 1, height - 1, depth - 1, VoxelMaterial.Air);
 
-  // Solid roadway bed + low parapet curbs
+  // Solid roadway bed + parapet curbs (crenelated on fortified variants)
   grid.fillBox(startX, deckY, deckZ0, startX + deckW - 1, deckY + 2, deckZ1, VoxelMaterial.Concrete);
   grid.fillBox(startX, deckY + 3, deckZ0, startX + deckW - 1, deckY + 4, deckZ0 + 1, VoxelMaterial.Stone);
   grid.fillBox(startX, deckY + 3, deckZ1 - 1, startX + deckW - 1, deckY + 4, deckZ1, VoxelMaterial.Stone);
+  if (crenelatedParapet && deckY + 5 < height - 1) {
+    for (let x = startX; x < startX + deckW; x += 4) {
+      grid.fillBox(x, deckY + 5, deckZ0, Math.min(startX + deckW - 1, x + 1), deckY + 5, deckZ0 + 1, VoxelMaterial.Stone);
+      grid.fillBox(x, deckY + 5, deckZ1 - 1, Math.min(startX + deckW - 1, x + 1), deckY + 5, deckZ1, VoxelMaterial.Stone);
+    }
+  }
 
   // Keystone markers on arch crowns / middle pier cap
   if (rng.chance(0.7) && deckY + 9 < height) {

@@ -28,6 +28,7 @@ function emptyMaterialCounts(): Record<VoxelMaterial, number> {
     [VoxelMaterial.Stone]: 0,
     [VoxelMaterial.Rebar]: 0,
     [VoxelMaterial.Keystone]: 0,
+    [VoxelMaterial.ArmoredSteel]: 0,
   };
 }
 

@@ -1,12 +1,20 @@
 import type { VoxelMaterial } from './materials';
 
-export type ArchetypeId = 'ARCH' | 'PAVILION' | 'BUNKER' | 'BRIDGE';
+export type ArchetypeId =
+  | 'ARCH'
+  | 'PAVILION'
+  | 'BUNKER'
+  | 'BRIDGE'
+  | 'TOWER'
+  | 'FORTRESS';
 
 export const ARCHETYPE_IDS: readonly ArchetypeId[] = [
   'ARCH',
   'PAVILION',
   'BUNKER',
   'BRIDGE',
+  'TOWER',
+  'FORTRESS',
 ];
 
 export type GoalType =

@@ -36,26 +36,35 @@ export function buildPavilionArchetype(
   rng: SeededRng,
   modules: Record<string, VoxBinModuleData>
 ): ArchetypeBuildResult {
-  const colsX = rng.pick([2, 3] as const);
-  const colsZ = rng.pick([2, 3] as const);
-  const tiers = colsX === 3 && colsZ === 3 ? (rng.chance(0.45) ? 2 : 1) : rng.int(1, 2);
+  const styleVariant = rng.pick(['colonnade', 'temple', 'rotunda'] as const);
+  const roofStyle = rng.pick(['flat', 'stepped', 'pyramid', 'domed'] as const);
+  const colsX = styleVariant === 'rotunda' ? 3 : rng.pick([2, 3] as const);
+  const colsZ = styleVariant === 'rotunda' ? 3 : rng.pick([2, 3] as const);
+  const tiers =
+    styleVariant === 'temple'
+      ? 2
+      : colsX === 3 && colsZ === 3
+      ? rng.chance(0.45)
+        ? 2
+        : 1
+      : rng.int(1, 2);
   const spacing = rng.int(18, 22);
   const colW = 10;
-  const useFluted = rng.chance(0.7);
+  const useFluted = styleVariant === 'temple' ? true : rng.chance(0.7);
   const pillarName = useFluted ? 'pillar_fluted' : 'pillar_square';
   const mainMat = rng.chance(0.7) ? VoxelMaterial.Concrete : VoxelMaterial.Stone;
   const trimMat = mainMat === VoxelMaterial.Concrete ? VoxelMaterial.Stone : VoxelMaterial.Concrete;
   const colH = rng.int(16, 22);
-  const roofCores = rng.chance(0.65);
+  const roofCores = rng.chance(0.75);
 
   const footW = (colsX - 1) * spacing + colW;
   const footD = (colsZ - 1) * spacing + colW;
-  const pad = 8;
+  const pad = styleVariant === 'temple' ? 10 : 8;
 
   const tier2H = tiers === 2 ? rng.int(12, 16) : 0;
   const [width, height, depth] = clampGridSize(
     footW + pad * 2,
-    colH + 10 + tier2H + (roofCores ? 12 : 4),
+    colH + 10 + tier2H + (roofCores || roofStyle === 'domed' || roofStyle === 'pyramid' ? 14 : 6),
     footD + pad * 2
   );
 
@@ -194,6 +203,61 @@ export function buildPavilionArchetype(
     );
     grid.fillBox(minX2, t2TopY + 1, minZ2, maxX2, Math.min(height - 2, t2TopY + 4), maxZ2, mainMat);
     roofTopY = Math.min(height - 2, t2TopY + 5);
+  }
+
+  // Optional rooftop style cap (stepped, pyramid, or domed)
+  const midXRoof = Math.floor(width / 2);
+  const midZRoof = Math.floor(depth / 2);
+  if (roofStyle === 'stepped' && roofTopY + 5 < height) {
+    const rHalf = Math.max(6, Math.floor(Math.min(footW, footD) * 0.28));
+    grid.fillBox(
+      Math.max(1, midXRoof - rHalf),
+      roofTopY,
+      Math.max(1, midZRoof - rHalf),
+      Math.min(width - 2, midXRoof + rHalf),
+      Math.min(height - 2, roofTopY + 2),
+      Math.min(depth - 2, midZRoof + rHalf),
+      trimMat
+    );
+    roofTopY = Math.min(height - 2, roofTopY + 2);
+  } else if (roofStyle === 'pyramid' && roofTopY + 8 < height) {
+    let half = Math.max(8, Math.floor(Math.min(footW, footD) * 0.3));
+    let ry = roofTopY;
+    while (half >= 3 && ry < height - 4) {
+      grid.fillBox(
+        Math.max(1, midXRoof - half),
+        ry,
+        Math.max(1, midZRoof - half),
+        Math.min(width - 2, midXRoof + half),
+        ry,
+        Math.min(depth - 2, midZRoof + half),
+        trimMat
+      );
+      half -= 2;
+      ry++;
+    }
+    roofTopY = Math.min(height - 5, ry);
+  } else if (roofStyle === 'domed' && roofTopY + 9 < height) {
+    const domeR = Math.max(7, Math.min(11, Math.floor(Math.min(footW, footD) * 0.26)));
+    for (let dy = 0; dy <= domeR - 2; dy++) {
+      const layerY = roofTopY + dy;
+      if (layerY >= height - 3) break;
+      const rSq = domeR * domeR - dy * dy * 1.4;
+      if (rSq <= 4) break;
+      const r = Math.sqrt(rSq);
+      for (let z = Math.floor(midZRoof - r); z <= Math.ceil(midZRoof + r); z++) {
+        for (let x = Math.floor(midXRoof - r); x <= Math.ceil(midXRoof + r); x++) {
+          const dx = x - midXRoof;
+          const dz = z - midZRoof;
+          const d2 = dx * dx + dz * dz;
+          if (d2 <= rSq && d2 >= Math.max(0, rSq - 9)) {
+            if (x > 0 && x < width - 1 && z > 0 && z < depth - 1) {
+              grid.set(x, layerY, z, trimMat);
+            }
+          }
+        }
+      }
+    }
   }
 
   // Optional rooftop Keystone / Core blocks

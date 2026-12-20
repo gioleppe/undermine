@@ -87,8 +87,10 @@ export function buildArchArchetype(
   modules: Record<string, VoxBinModuleData>
 ): ArchetypeBuildResult {
   const layout = rng.pick(['single', 'paired', 'stacked'] as const);
+  const roofStyle = rng.pick(['flat', 'stepped', 'pyramid'] as const);
   const useFluted = rng.chance(0.5);
   const useButtress = rng.chance(0.75);
+  const armoredTrim = (layout === 'stacked' || layout === 'paired') && rng.chance(0.35);
   const mainMat = rng.chance(0.65) ? VoxelMaterial.Concrete : VoxelMaterial.Stone;
   const trimMat = mainMat === VoxelMaterial.Concrete ? VoxelMaterial.Stone : VoxelMaterial.Concrete;
   const pillarName = useFluted ? 'pillar_fluted' : 'pillar_square';
@@ -97,7 +99,7 @@ export function buildArchArchetype(
   const padZ = 10;
   const bayWidth = rng.int(24, 30); // outer-to-outer roughly 28..34
   const pierW = 10;
-  const pierD = 10;
+  const pierD = rng.pick([10, 12] as const);
   const lowerPierTopY = rng.int(16, 22); // arch sits overlapping from lowerPierTopY - 3
 
   const spansX = layout === 'paired' ? 2 : 1;
@@ -243,12 +245,56 @@ export function buildArchArchetype(
   const strataY = rng.int(5, 8);
   applyStrataAndWeathering(grid, rng, mainMat, strataY, rng.int(2, 3));
 
-  // Optional subtle rebar reinforcement in central pier for paired arches
+  // Optional subtle rebar/steel reinforcement in central pier for paired arches
   if (spansX === 2 && rng.chance(0.5)) {
     const cx = pierXs[1] + 4;
     const cz = baseZ + 4;
     for (let y = 3; y < lowerPierTopY - 1; y++) {
       grid.set(cx, y, cz, VoxelMaterial.Rebar);
+    }
+  }
+
+  // Optional ArmoredSteel collar rings on upper pier seats for high-seed variants
+  if (armoredTrim) {
+    for (const px of pierXs) {
+      grid.fillBox(
+        px,
+        lowerPierTopY - 1,
+        baseZ,
+        px + pierW - 1,
+        lowerPierTopY,
+        baseZ + pierD - 1,
+        VoxelMaterial.ArmoredSteel
+      );
+    }
+  }
+
+  // Roof / crown style variations around apex
+  if (roofStyle === 'stepped' && ksY + 6 < height - 1) {
+    grid.fillBox(
+      Math.max(1, pierXs[0] + 2),
+      crownY + 3,
+      baseZ + 1,
+      Math.min(width - 2, pierXs[pierXs.length - 1] + pierW - 3),
+      Math.min(height - 2, crownY + 4),
+      baseZ + pierD - 2,
+      trimMat
+    );
+  } else if (roofStyle === 'pyramid' && keystoneBaseY + 8 < height) {
+    let py = keystoneBaseY + 4;
+    let half = 6;
+    while (half >= 2 && py < height - 2) {
+      grid.fillBox(
+        Math.max(1, keystoneCenterX - half),
+        py,
+        Math.max(1, baseZ + 5 - Math.min(4, half)),
+        Math.min(width - 2, keystoneCenterX + half),
+        py,
+        Math.min(depth - 2, baseZ + 5 + Math.min(4, half)),
+        trimMat
+      );
+      half -= 2;
+      py++;
     }
   }
 

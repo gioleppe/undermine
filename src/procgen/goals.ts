@@ -10,6 +10,8 @@ const SURGICAL_RATIO_RANGE: Record<ArchetypeId, [number, number]> = {
   PAVILION: [0.08, 0.13],
   BUNKER: [0.11, 0.18],
   BRIDGE: [0.09, 0.15],
+  TOWER: [0.08, 0.14],
+  FORTRESS: [0.12, 0.20],
 };
 
 export function generateGoals(
@@ -22,7 +24,10 @@ export function generateGoals(
   // ★ Primary Goal: either collapse_percent (60–75%) OR drop_cores (when coreVoxels > 0)
   const canDropCores = metrics.coreVoxels > 0;
   const pickDropCores =
-    canDropCores && (archetype === 'ARCH' ? rng.chance(0.65) : rng.chance(0.45));
+    canDropCores &&
+    (archetype === 'ARCH' || archetype === 'TOWER'
+      ? rng.chance(0.65)
+      : rng.chance(0.45));
 
   const primaryGoal: GoalDef = pickDropCores
     ? {
@@ -78,8 +83,10 @@ export function generateGoals(
     };
   } else if (challengeType === 'speed_shift') {
     const timeTarget =
-      archetype === 'BUNKER' || archetype === 'BRIDGE'
-        ? rng.int(60, 90)
+      archetype === 'BUNKER' || archetype === 'BRIDGE' || archetype === 'FORTRESS'
+        ? rng.int(60, 95)
+        : archetype === 'TOWER'
+        ? rng.int(50, 80)
         : rng.int(45, 75);
     challengeGoal = {
       id: 'challenge_speed_shift',

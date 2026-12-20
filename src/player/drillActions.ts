@@ -41,6 +41,7 @@ export class DrillActions {
   readonly burstCooldownSec: number;
   private cooldownRemaining = 0;
   private overdriveCharge = 0;
+  private aimedMaterial: VoxelMaterial = VoxelMaterial.Air;
 
   constructor(
     reachM = DRILL_REACH_M,
@@ -48,6 +49,10 @@ export class DrillActions {
   ) {
     this.reachM = reachM;
     this.burstCooldownSec = burstCooldownSec;
+  }
+
+  getAimedMaterial(): VoxelMaterial {
+    return this.aimedMaterial;
   }
 
   resetCooldown(): void {
@@ -78,6 +83,7 @@ export class DrillActions {
         : 1;
 
     if (!grid) {
+      this.aimedMaterial = VoxelMaterial.Air;
       this.overdriveCharge = Math.max(0, this.overdriveCharge - safeDt * 1.2);
       return {
         targetHit: null,
@@ -94,6 +100,7 @@ export class DrillActions {
     }
 
     const targetHit = raycastVoxels(grid, eyePos, lookDir, this.reachM);
+    this.aimedMaterial = targetHit ? targetHit.material : VoxelMaterial.Air;
     const targetSpec = targetHit ? getMaterialSpec(targetHit.material) : null;
     const autoEngaged = Boolean(input.autoDrill && targetHit && targetSpec?.destructible);
     const continuousActive = input.primaryHeld || autoEngaged;
@@ -109,12 +116,16 @@ export class DrillActions {
       hitMaterial = targetHit.material;
       this.cooldownRemaining = effectiveBurstCooldown;
 
-      const burstRadius = upgrades?.seismicCharge
+      let burstRadius = upgrades?.seismicCharge
         ? BURST_BORE_RADIUS_M * 1.45
         : BURST_BORE_RADIUS_M;
-      const burstDamage = upgrades?.seismicCharge
+      let burstDamage = upgrades?.seismicCharge
         ? BURST_DAMAGE * 1.38
         : BURST_DAMAGE;
+      if (upgrades?.tectonicResonator) {
+        burstRadius *= 1.25;
+        burstDamage *= 1.4;
+      }
 
       const hits = grid.carveSphere(
         targetHit.worldPos[0],
@@ -162,13 +173,19 @@ export class DrillActions {
 
       if (spec.destructible && safeDt > 0) {
         let upgradeMult = 1.0;
-        if (
+        let speedMult = spec.drillSpeedMultiplier;
+
+        if (targetHit.material === VoxelMaterial.ArmoredSteel) {
+          // Armored Steel deflects standard drilling; Carbide Bit allows slow scratching.
+          speedMult = upgrades?.carbideBit ? 0.22 : 0.05;
+        } else if (
           upgrades?.carbideBit &&
           (targetHit.material === VoxelMaterial.Concrete ||
             targetHit.material === VoxelMaterial.Rebar)
         ) {
           upgradeMult *= 1.45;
         }
+
         if (upgrades?.overdriveHammer) {
           this.overdriveCharge = Math.min(1, this.overdriveCharge + safeDt / 1.5);
           upgradeMult *= 1 + this.overdriveCharge * 0.6;
@@ -176,7 +193,7 @@ export class DrillActions {
           this.overdriveCharge = 0;
         }
 
-        const dmg = safeDt * BASE_DRILL_DPS * spec.drillSpeedMultiplier * upgradeMult;
+        const dmg = safeDt * BASE_DRILL_DPS * speedMult * upgradeMult;
         const hits = grid.carveSphere(
           targetHit.worldPos[0],
           targetHit.worldPos[1],

@@ -73,11 +73,22 @@ export class AudioManager {
   private lastDrilling = false;
   private lastHitting = false;
   private lastMaterial: VoxelMaterial = VoxelMaterial.Concrete;
+  private noiseBuffer: AudioBuffer | null = null;
+  private readonly unsubscribers: Array<() => void> = [];
 
   constructor(initialMuted?: boolean) {
     this.muted = initialMuted ?? getSettings().muted;
     // Start fetching audio bytes immediately so first user gesture decodes with minimal latency
     this.prefetchPromise = this.prefetchAll();
+
+    this.unsubscribers.push(
+      gameEvents.on('c4:planted', () => {
+        this.playC4Plant();
+      }),
+      gameEvents.on('c4:detonated', () => {
+        this.playC4Detonate();
+      })
+    );
   }
 
   private async prefetchAll(): Promise<void> {
@@ -558,6 +569,131 @@ export class AudioManager {
     this.playSprite('burst_blast', { volume: 0.85, pitch: 1.0, pitchJitter: 0.04 });
   }
 
+  private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.noiseBuffer;
+    }
+    const durationSec = 1.4;
+    const length = Math.floor(ctx.sampleRate * durationSec);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this.noiseBuffer = buffer;
+    return buffer;
+  }
+
+  /** Procedural C4 placement: crisp thud + twin high-pitched arming beeps. */
+  playC4Plant(): void {
+    if (this.disposed || this.muted || !this.ctx || !this.masterGain) return;
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    try {
+      // Short magnetic thud
+      const thudOsc = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thudOsc.type = 'triangle';
+      thudOsc.frequency.setValueAtTime(165, now);
+      thudOsc.frequency.exponentialRampToValueAtTime(52, now + 0.085);
+      thudGain.gain.setValueAtTime(0.45, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+      thudOsc.connect(thudGain);
+      thudGain.connect(this.masterGain);
+      thudOsc.start(now);
+      thudOsc.stop(now + 0.1);
+
+      // Twin arming beeps
+      const beepTimes = [now + 0.09, now + 0.21];
+      const beepFreqs = [1760, 2349];
+      for (let i = 0; i < beepTimes.length; i++) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t = beepTimes[i];
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(beepFreqs[i], t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.24, t + 0.006);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(t);
+        osc.stop(t + 0.08);
+      }
+    } catch {
+      // Ignore transient playback scheduling issues
+    }
+  }
+
+  /** Procedural C4 detonation: deep sub-bass boom + filtered noise blast + metallic crackle. */
+  playC4Detonate(): void {
+    if (this.disposed || this.muted || !this.ctx || !this.masterGain) return;
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    try {
+      const noiseBuf = this.getNoiseBuffer(ctx);
+
+      // Sub-bass shockwave boom
+      const subOsc = ctx.createOscillator();
+      const subGain = ctx.createGain();
+      subOsc.type = 'sine';
+      subOsc.frequency.setValueAtTime(118, now);
+      subOsc.frequency.exponentialRampToValueAtTime(28, now + 0.55);
+      subGain.gain.setValueAtTime(0.95, now);
+      subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+      subOsc.connect(subGain);
+      subGain.connect(this.masterGain);
+      subOsc.start(now);
+      subOsc.stop(now + 0.75);
+
+      // Filtered noise blast body
+      const blastSrc = ctx.createBufferSource();
+      blastSrc.buffer = noiseBuf;
+      const blastFilter = ctx.createBiquadFilter();
+      blastFilter.type = 'lowpass';
+      blastFilter.frequency.setValueAtTime(3200, now);
+      blastFilter.frequency.exponentialRampToValueAtTime(180, now + 0.9);
+      blastFilter.Q.value = 0.85;
+      const blastGain = ctx.createGain();
+      blastGain.gain.setValueAtTime(0.85, now);
+      blastGain.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
+      blastSrc.connect(blastFilter);
+      blastFilter.connect(blastGain);
+      blastGain.connect(this.masterGain);
+      blastSrc.start(now);
+      blastSrc.stop(now + 1.1);
+
+      // Metallic crackle transient
+      const crackleSrc = ctx.createBufferSource();
+      crackleSrc.buffer = noiseBuf;
+      const crackleFilter = ctx.createBiquadFilter();
+      crackleFilter.type = 'bandpass';
+      crackleFilter.frequency.setValueAtTime(2800, now);
+      crackleFilter.frequency.exponentialRampToValueAtTime(950, now + 0.35);
+      crackleFilter.Q.value = 2.6;
+      const crackleGain = ctx.createGain();
+      crackleGain.gain.setValueAtTime(0.45, now);
+      crackleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      crackleSrc.connect(crackleFilter);
+      crackleFilter.connect(crackleGain);
+      crackleGain.connect(this.masterGain);
+      crackleSrc.start(now);
+      crackleSrc.stop(now + 0.4);
+    } catch {
+      // Ignore transient playback scheduling issues
+    }
+  }
+
   playLevelClear(): void {
     this.playSprite('level_clear', { volume: 0.8, pitch: 1.0 });
   }
@@ -588,6 +724,12 @@ export class AudioManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+    this.noiseBuffer = null;
 
     for (const key of Object.keys(this.loopSources) as LoopKey[]) {
       const source = this.loopSources[key];

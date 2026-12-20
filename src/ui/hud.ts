@@ -8,6 +8,14 @@ export interface HudProgressData {
   elapsedSeconds: number;
 }
 
+export interface HudC4State {
+  unlocked: boolean;
+  availableCharges: number;
+  maxCharges: number;
+  plantedCount: number;
+  rechargeProgress: number;
+}
+
 export type ToastAccent = 'amber' | 'green' | 'red';
 
 const HUD_STYLE_ID = 'undermine-hud-style';
@@ -336,6 +344,77 @@ const HUD_CSS = `
   color: #fee2e2;
 }
 
+/* C4 demolition widget */
+.um-c4-widget {
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(156, 163, 175, 0.22);
+}
+
+.um-c4-widget.is-visible {
+  display: flex;
+}
+
+.um-c4-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.um-c4-pill {
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+
+.um-c4-detonate {
+  display: none;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fef2f2;
+  background: rgba(220, 38, 38, 0.78);
+  border: 1px solid #fca5a5;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.7);
+  animation: um-detonate-glow 900ms ease-in-out infinite alternate;
+}
+
+.um-c4-detonate.is-visible {
+  display: inline-block;
+}
+
+@keyframes um-detonate-glow {
+  from {
+    box-shadow: 0 0 6px rgba(239, 68, 68, 0.55);
+    border-color: #f87171;
+  }
+  to {
+    box-shadow: 0 0 16px rgba(251, 191, 36, 0.85);
+    border-color: #fde68a;
+  }
+}
+
+.um-c4-track {
+  width: 100%;
+  height: 4px;
+  background: rgba(55, 65, 81, 0.75);
+  overflow: hidden;
+}
+
+.um-c4-fill {
+  height: 100%;
+  width: 100%;
+  background: #f59e0b;
+  transition: width 90ms linear;
+}
+
 /* Bottom controls hint */
 .um-controls-hint {
   position: absolute;
@@ -376,6 +455,8 @@ function getMaterialRingColor(material: VoxelMaterial): string {
       return '#ef4444';
     case VoxelMaterial.Concrete:
       return '#cbd5e1';
+    case VoxelMaterial.ArmoredSteel:
+      return '#6b93c2';
     default:
       return '#9aa0a6';
   }
@@ -402,11 +483,17 @@ export class HudController {
   private crosshairOutlineEl: HTMLElement | null = null;
   private ringArcEl: SVGCircleElement | null = null;
   private materialBadgeEl: HTMLElement | null = null;
+  private c4WidgetEl: HTMLElement | null = null;
+  private c4PillEl: HTMLElement | null = null;
+  private c4DetonateEl: HTMLElement | null = null;
+  private c4FillEl: HTMLElement | null = null;
   private toastEl: HTMLElement | null = null;
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private currentConfig: LevelConfig | null = null;
   private muted = false;
+  private c4Unlocked = false;
+  private lastAimedMaterial: VoxelMaterial = VoxelMaterial.Air;
 
   constructor(container?: HTMLElement | null) {
     this.container =
@@ -444,6 +531,15 @@ export class HudController {
           <span>Drilled</span>
           <span class="um-drilled-val" data-role="drilled-val">0 / 0</span>
         </div>
+        <div class="um-c4-widget" data-role="c4-widget">
+          <div class="um-c4-row">
+            <span class="um-c4-pill" data-role="c4-pill">[G] C4 0/0</span>
+            <span class="um-c4-detonate" data-role="c4-detonate">[X] DETONATE (0)</span>
+          </div>
+          <div class="um-c4-track">
+            <div class="um-c4-fill" data-role="c4-fill"></div>
+          </div>
+        </div>
       </div>
 
       <div class="um-hud-goals">
@@ -474,7 +570,7 @@ export class HudController {
       <div class="um-toast accent-amber" data-role="toast"></div>
 
       <div class="um-controls-hint">
-        LMB Drill · RMB/E Burst · R Reset · N Next Seed · ESC Pause
+        LMB Drill · RMB/E Burst · [G] C4 · [X] Detonate · R Reset · N Next Seed · ESC Pause
       </div>
     `;
 
@@ -492,6 +588,10 @@ export class HudController {
     this.crosshairOutlineEl = root.querySelector('[data-role="crosshair-outline"]');
     this.ringArcEl = root.querySelector('[data-role="ring-arc"]');
     this.materialBadgeEl = root.querySelector('[data-role="material-badge"]');
+    this.c4WidgetEl = root.querySelector('[data-role="c4-widget"]');
+    this.c4PillEl = root.querySelector('[data-role="c4-pill"]');
+    this.c4DetonateEl = root.querySelector('[data-role="c4-detonate"]');
+    this.c4FillEl = root.querySelector('[data-role="c4-fill"]');
     this.toastEl = root.querySelector('[data-role="toast"]');
 
     this.setMuted(this.muted);
@@ -535,17 +635,65 @@ export class HudController {
     }
 
     if (this.materialBadgeEl) {
-      if (material === VoxelMaterial.Air) {
-        this.materialBadgeEl.classList.remove('is-visible');
-        this.materialBadgeEl.textContent = '';
-      } else {
-        const spec = MATERIALS[material];
-        const suffix = spec && !spec.destructible ? ' [INDESTRUCTIBLE]' : '';
-        this.materialBadgeEl.textContent = `${spec ? spec.name.toUpperCase() : 'UNKNOWN'}${suffix}`;
-        this.materialBadgeEl.style.borderColor = color;
-        this.materialBadgeEl.classList.add('is-visible');
-      }
+      this.renderMaterialBadge(material);
     }
+  }
+
+  setAimedMaterial(material: VoxelMaterial): void {
+    this.lastAimedMaterial = material;
+    if (this.crosshairOutlineEl) {
+      this.crosshairOutlineEl.style.borderColor = getMaterialRingColor(material);
+    }
+    this.renderMaterialBadge(material);
+  }
+
+  setC4State(state: HudC4State): void {
+    const unlockedChanged = this.c4Unlocked !== state.unlocked;
+    this.c4Unlocked = state.unlocked;
+    if (this.c4WidgetEl) {
+      this.c4WidgetEl.classList.toggle('is-visible', state.unlocked);
+    }
+    if (this.c4PillEl) {
+      const avail = Math.max(0, Math.floor(state.availableCharges));
+      const max = Math.max(0, Math.floor(state.maxCharges));
+      this.c4PillEl.textContent = `[G] C4 ${avail}/${max}`;
+    }
+    if (this.c4DetonateEl) {
+      const planted = Math.max(0, Math.floor(state.plantedCount));
+      this.c4DetonateEl.classList.toggle('is-visible', state.unlocked && planted > 0);
+      this.c4DetonateEl.textContent = `[X] DETONATE (${planted})`;
+    }
+    if (this.c4FillEl) {
+      const full = state.availableCharges >= state.maxCharges;
+      const pct = full ? 100 : Math.max(0, Math.min(100, state.rechargeProgress * 100));
+      this.c4FillEl.style.width = `${pct.toFixed(1)}%`;
+    }
+    if (unlockedChanged && this.lastAimedMaterial === VoxelMaterial.ArmoredSteel) {
+      this.renderMaterialBadge(this.lastAimedMaterial);
+    }
+  }
+
+  private renderMaterialBadge(material: VoxelMaterial): void {
+    if (!this.materialBadgeEl) return;
+    this.lastAimedMaterial = material;
+    if (material === VoxelMaterial.Air) {
+      this.materialBadgeEl.classList.remove('is-visible');
+      this.materialBadgeEl.textContent = '';
+      return;
+    }
+
+    const color = getMaterialRingColor(material);
+    if (material === VoxelMaterial.ArmoredSteel) {
+      this.materialBadgeEl.textContent = this.c4Unlocked
+        ? 'ARMORED STEEL · USE C4'
+        : 'ARMORED STEEL · UNLOCK C4';
+    } else {
+      const spec = MATERIALS[material];
+      const suffix = spec && !spec.destructible ? ' [INDESTRUCTIBLE]' : '';
+      this.materialBadgeEl.textContent = `${spec ? spec.name.toUpperCase() : 'UNKNOWN'}${suffix}`;
+    }
+    this.materialBadgeEl.style.borderColor = color;
+    this.materialBadgeEl.classList.add('is-visible');
   }
 
   updateProgress(data: HudProgressData): void {

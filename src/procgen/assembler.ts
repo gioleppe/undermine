@@ -15,6 +15,8 @@ import { buildArchArchetype, type ArchetypeBuildResult } from './archetypes/arch
 import { buildPavilionArchetype } from './archetypes/pavilion';
 import { buildBunkerArchetype } from './archetypes/bunker';
 import { buildBridgeArchetype } from './archetypes/bridge';
+import { buildTowerArchetype } from './archetypes/tower';
+import { buildFortressArchetype } from './archetypes/fortress';
 import { generateGoals } from './goals';
 import { validateLevel } from './validator';
 
@@ -43,6 +45,10 @@ function runArchetypeBuilder(
       return buildBunkerArchetype(rng, modules);
     case 'BRIDGE':
       return buildBridgeArchetype(rng, modules);
+    case 'TOWER':
+      return buildTowerArchetype(rng, modules);
+    case 'FORTRESS':
+      return buildFortressArchetype(rng, modules);
   }
 }
 
