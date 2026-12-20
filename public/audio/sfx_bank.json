@@ -1,0 +1,45 @@
+{
+  "file": "sfx_bank.ogg",
+  "sprites": {
+    "chip_sandstone": {
+      "start": 0,
+      "duration": 0.253
+    },
+    "chip_concrete": {
+      "start": 0.303,
+      "duration": 0.196
+    },
+    "chip_stone": {
+      "start": 0.55,
+      "duration": 0.242
+    },
+    "rebar_ping": {
+      "start": 0.842,
+      "duration": 0.43
+    },
+    "stress_creak": {
+      "start": 1.322,
+      "duration": 0.54
+    },
+    "collapse_thud": {
+      "start": 1.912,
+      "duration": 2.008
+    },
+    "rubble_impact": {
+      "start": 3.97,
+      "duration": 0.225
+    },
+    "burst_blast": {
+      "start": 4.245,
+      "duration": 1.086
+    },
+    "level_clear": {
+      "start": 5.381,
+      "duration": 1.872
+    },
+    "ui_click": {
+      "start": 7.303,
+      "duration": 0.032
+    }
+  }
+}

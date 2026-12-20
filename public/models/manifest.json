@@ -1,0 +1,20 @@
+{
+  "body": "drill_body.glb",
+  "chuck": "drill_chuck.glb",
+  "bit": "drill_bit.glb",
+  "chuckOffset": [
+    0.0,
+    0.0,
+    -0.185
+  ],
+  "bitOffset": [
+    0.0,
+    0.0,
+    -0.258
+  ],
+  "tipOffset": [
+    0.0,
+    0.0,
+    -0.523
+  ]
+}

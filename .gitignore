@@ -1,0 +1,9 @@
+node_modules/
+dist/
+tools/models/.venv/
+tools/models/render/
+tools/models/out/
+tools/audio/chirp/
+tools/audio/out/
+*.log
+.DS_Store

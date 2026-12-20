@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "voxelSize": 0.15,
+  "modules": {
+    "pillar_square": {
+      "file": "pillar_square.voxbin",
+      "width": 10,
+      "height": 24,
+      "depth": 10,
+      "solidCount": 1541,
+      "defaultMaterial": 3
+    },
+    "pillar_fluted": {
+      "file": "pillar_fluted.voxbin",
+      "width": 10,
+      "height": 24,
+      "depth": 10,
+      "solidCount": 1504,
+      "defaultMaterial": 3
+    },
+    "arch_span": {
+      "file": "arch_span.voxbin",
+      "width": 28,
+      "height": 18,
+      "depth": 10,
+      "solidCount": 2780,
+      "defaultMaterial": 3
+    },
+    "beam_lintel": {
+      "file": "beam_lintel.voxbin",
+      "width": 28,
+      "height": 8,
+      "depth": 8,
+      "solidCount": 1412,
+      "defaultMaterial": 3
+    },
+    "slab_ribbed": {
+      "file": "slab_ribbed.voxbin",
+      "width": 24,
+      "height": 6,
+      "depth": 24,
+      "solidCount": 2868,
+      "defaultMaterial": 3
+    },
+    "wall_opening": {
+      "file": "wall_opening.voxbin",
+      "width": 24,
+      "height": 20,
+      "depth": 8,
+      "solidCount": 2610,
+      "defaultMaterial": 3
+    },
+    "buttress": {
+      "file": "buttress.voxbin",
+      "width": 14,
+      "height": 22,
+      "depth": 8,
+      "solidCount": 1888,
+      "defaultMaterial": 3
+    },
+    "keystone_cap": {
+      "file": "keystone_cap.voxbin",
+      "width": 10,
+      "height": 10,
+      "depth": 10,
+      "solidCount": 824,
+      "defaultMaterial": 6
+    },
+    "bunker_panel": {
+      "file": "bunker_panel.voxbin",
+      "width": 22,
+      "height": 18,
+      "depth": 8,
+      "solidCount": 2704,
+      "defaultMaterial": 3
+    },
+    "quarry_pier": {
+      "file": "quarry_pier.voxbin",
+      "width": 16,
+      "height": 28,
+      "depth": 12,
+      "solidCount": 3144,
+      "defaultMaterial": 4
+    }
+  }
+}
