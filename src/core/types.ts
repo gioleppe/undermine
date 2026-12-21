@@ -258,8 +258,30 @@ export interface SaveSettings {
   disabledUpgrades?: string[];
 }
 
+/** Best results for one campaign mission (never lowered by a worse replay). */
+export interface MissionRecord {
+  /** Best stars earned in a single clear (0–3). */
+  stars: number;
+  /** Number of clears. */
+  clears: number;
+  bestTime: number | null;
+  fewestDrilled: number | null;
+  fewestCharges: number | null;
+  largestDrop: number;
+}
+
 export interface SaveData {
+  /** 2 since the campaign update (v1 = seed contracts only). */
   version: number;
+  /** Free-play best records keyed by seed code. Never affect campaign progress. */
   records: Record<string, SeedRecord>;
+  /** Campaign mission records keyed by mission id (`a1m1`…). */
+  missions: Record<string, MissionRecord>;
+  /** Upgrade ids granted by mission rewards (or grandfathered from a v1 save). */
+  upgrades: string[];
+  /** Last mission selected / played in the campaign UI. */
+  lastMissionId: string | null;
+  /** Star total of the v1 save at migration time (informational). */
+  legacyStars?: number;
   settings: SaveSettings;
 }

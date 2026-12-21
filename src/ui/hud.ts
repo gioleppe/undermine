@@ -1,4 +1,5 @@
 import { MATERIALS, VoxelMaterial, type GoalProgress, type LevelConfig } from '../core';
+import { getMission } from '../campaign/missions';
 
 export interface HudProgressData {
   goals: GoalProgress[];
@@ -650,7 +651,10 @@ export class HudController {
   setLevel(config: LevelConfig): void {
     this.currentConfig = config;
     if (this.seedEl) {
-      this.seedEl.textContent = config.seedCode;
+      const mission = getMission(config.missionId);
+      this.seedEl.textContent = mission
+        ? `${mission.id.toUpperCase()} · ${mission.title}`
+        : config.seedCode;
     }
 
     const initialGoals: GoalProgress[] = config.goals.map((goal) => ({

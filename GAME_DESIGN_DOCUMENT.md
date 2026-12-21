@@ -185,7 +185,9 @@ title, site, briefing, pinned blueprint, loadout, three authored objectives, opt
 Legend — **P**: primary objective (clears the mission, ★). **★★ / ★★★**: bonus objectives.
 `C4 n` = charges issued (Shaped C4 adds one). Armor `–` = none. Numeric targets (drill budgets,
 mega-drop sizes, par times) are calibrated per mission from the generated structure and proven
-reachable by the headless solvability test.
+reachable by the headless solvability test (`npm run test:campaign`). Each mission pins its blueprint
+seed in `src/campaign/missions.ts`; "Drop the … cores" clears at 85% of the core voxels dropped.
+Preserve (n%) = keep n% of the named building's voxels standing until the primary objective clears.
 
 ### Act I — Ridgeline Quarry · *"Learn the rock."*
 Tools: drill + burst. No steel anywhere.
@@ -195,7 +197,7 @@ Tools: drill + burst. No steel anywhere.
 | 1 | First Cut | ARCH single – | – | Drop the keystone | Surgical | Par time | |
 | 2 | Twin Spans | ARCH paired – | – | Collapse 60% | Surgical | Chain ×2 | |
 | 3 | The Colonnade | PAVILION colonnade – | – | Collapse 65% | Surgical | Mega-drop | **Carbide Bit** |
-| 4 | High Water | WATERTOWER fourleg – | – | Drop the tank cores | Preserve the Pump House | Surgical | |
+| 4 | High Water | WATERTOWER fourleg – | – | Drop the tank cores | Preserve the Pump House (85%) | Surgical | |
 | 5 | Stacked Deck | ARCH stacked – | – | Collapse 70% | No burst | Par time | |
 | 6 | **Quarry Temple** (finale) | PAVILION temple – | – | Collapse 70% | Surgical | Chain ×3 | **Load Scanner** |
 
@@ -205,10 +207,10 @@ Rebar appears; the scanner finds the soft seams.
 | # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
 |---|---|---|---|---|---|---|---|
 | 1 | Soft Seams | BRIDGE aqueduct – | – | Collapse 60% | Surgical (tight) | Chain ×2 | |
-| 2 | The Old Stack | CHIMNEY stack – | – | Drop the cap cores | Preserve the Workshop | Mega-drop | |
+| 2 | The Old Stack | CHIMNEY stack – | – | Drop the cap cores | Preserve the Workshop (85%) | Mega-drop | |
 | 3 | Bell Tower | TOWER campanile – | – | Drop the cores | Surgical | Par time | **Seismic Charge** |
 | 4 | The Mushroom | WATERTOWER stem – | – | Collapse 65% | No burst | Mega-drop | |
-| 5 | Buttress Line | DAM buttress – | – | Collapse 60% | Preserve the Powerhouse | Chain ×3 | |
+| 5 | Buttress Line | DAM buttress – | – | Collapse 60% | Preserve the Powerhouse (85%) | Chain ×3 | |
 | 6 | **Gorge Viaduct** (finale) | BRIDGE viaduct – | – | Collapse 70% | Surgical | Chain ×3 | **C4 Demolition Pack** |
 
 ### Act III — The Ironworks · *"Steel doesn't drill."*
@@ -219,9 +221,9 @@ C4 arrives. Light armor can still be bypassed; heavy armor cannot.
 | 1 | Blast Door | VAULT strongroom light | 3 | Drop the bullion cores | ≤ 1 charge | Surgical | |
 | 2 | Rebar Cage | BUNKER rectangular light | 2 | Collapse 60% | Surgical | Par time | |
 | 3 | Spine | WATERTOWER standpipe heavy | 4 | Drop the tank cores | ≤ 3 charges | Mega-drop | **Overdrive Hammer** |
-| 4 | Twin Stacks | CHIMNEY twin light | 2 | Drop the east stack cores | Preserve the West Stack | ≤ 1 charge | |
-| 5 | Parking Level | HIGHRISE carpark heavy | 5 | Collapse 60% | ≤ 4 charges | Chain ×3 | |
-| 6 | **Kiln No. 4** (finale) | CHIMNEY kiln heavy | 4 | Collapse 65% | ≤ 3 charges | Par time | **Shaped C4** |
+| 4 | Twin Stacks | CHIMNEY twin light | 2 | Drop the east stack cores | Preserve the West Stack (90%) | ≤ 1 charge | |
+| 5 | Parking Level | HIGHRISE carpark heavy | 5 | Collapse 80% | ≤ 4 charges | Chain ×3 | |
+| 6 | **Kiln No. 4** (finale) | CHIMNEY kiln heavy | 4 | Collapse 65% | ≤ 2 charges | Par time | **Shaped C4** |
 
 ### Act IV — Harbor Citadel · *"Combined arms."*
 
@@ -231,19 +233,19 @@ C4 arrives. Light armor can still be bypassed; heavy armor cannot.
 | 2 | Powder Magazine | VAULT magazine heavy | 4 | Drop the cores | ≤ 3 charges | Chain ×3 | |
 | 3 | Spillway | DAM spillway heavy | 4 | Collapse 60% | No burst | Mega-drop | |
 | 4 | Draft Cells | COOLER forced light | 2 | Drop the fan cores | Surgical | Par time | |
-| 5 | Citadel Slab | BUNKER citadel_slab heavy | 4 | Collapse 60% | ≤ 3 charges | Mega-drop | |
-| 6 | **Bastion Keep** (finale) | FORTRESS keep heavy | 5 | Drop the cores | ≤ 4 charges | Par time | **Tectonic Resonator** |
+| 5 | Citadel Slab | BUNKER citadel_slab heavy | 3 | Collapse 60% | ≤ 2 charges | Mega-drop | |
+| 6 | **Bastion Keep** (finale) | FORTRESS keep heavy | 5 | Drop the cores | ≤ 3 charges | Par time | **Tectonic Resonator** |
 
 ### Act V — Meridian Power Station · *"Showpieces."*
 
 | # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
 |---|---|---|---|---|---|---|---|
-| 1 | Office Block | HIGHRISE office heavy | 5 | Collapse 65% | Preserve the Lobby Pavilion | ≤ 4 charges | |
+| 1 | Office Block | HIGHRISE office heavy | 5 | Collapse 65% | Preserve the Lobby Pavilion (85%) | ≤ 4 charges | |
 | 2 | Arch Dam | DAM arch heavy | 4 | Collapse 60% | ≤ 3 charges | Mega-drop | |
-| 3 | Twin Coolers | COOLER twin heavy | 4 | Drop Tower A's cores | Preserve Tower B | ≤ 3 charges | |
+| 3 | Twin Coolers | COOLER twin heavy | 4 | Drop Tower A's cores | Preserve Tower B (90%) | ≤ 3 charges | |
 | 4 | Containment | VAULT reactor heavy | 4 | Drop the core vessel | ≤ 3 charges | Par time | |
 | 5 | Podium Tower | HIGHRISE podium heavy | 5 | Collapse 65% | Chain ×3 | Surgical | |
-| 6 | **The Hyperboloid** (finale) | COOLER hyperboloid heavy | 5 | Collapse 75% | ≤ 4 charges | Mega-drop | Master Demolitionist rank |
+| 6 | **The Hyperboloid** (finale) | COOLER hyperboloid heavy | 5 | Collapse 70% | ≤ 3 charges | Mega-drop | Master Demolitionist rank |
 
 ### Progression rules
 - Inside an act, mission *n* unlocks when mission *n−1* is cleared. The finale additionally needs

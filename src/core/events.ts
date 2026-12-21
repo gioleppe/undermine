@@ -59,6 +59,8 @@ export interface GameEventMap {
   };
   'level:cleared': {
     seedCode: string;
+    /** Campaign mission id (undefined in free play). */
+    missionId?: string;
     stars: number;
     elapsedSeconds: number;
     drilledCount: number;

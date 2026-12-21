@@ -3,15 +3,29 @@ import {
   MATERIALS,
   VoxelMaterial,
   gameEvents,
+  formatSeedCode,
   getActiveUpgrades,
+  getLastMissionId,
   getSettings,
   parseSeedCode,
+  setLastMissionId,
   updateSettings,
   type ArchetypeBuildOptions,
   type ArchetypeId,
+  type GoalDef,
   type LevelLoadout,
   type VoxBinModuleData,
 } from '../core';
+import {
+  getCampaignProgress,
+  getMission,
+  getNextMissionInOrder,
+  getRecommendedMission,
+  isMissionCleared,
+  isMissionUnlocked,
+  resolveMissionGoals,
+  type MissionDef,
+} from '../campaign';
 import { loadVoxBinCatalog, VoxelChunkMeshManager, VoxelGrid } from '../voxel';
 import { DetachmentSystem, RapierPhysicsWorld } from '../physics';
 import { generateLevel, type GeneratedLevel } from '../procgen';
@@ -29,9 +43,11 @@ import {
   OverlayController,
   TouchControls,
   generateRandomSeedCode,
+  getMissionFromUrl,
   getSeedFromUrl,
   isTouchDevice,
   pwaController,
+  setMissionInUrl,
   setSeedInUrl,
 } from '../ui';
 import { LevelSession } from './levelSession';
@@ -61,6 +77,8 @@ export interface UndermineDebugApi {
     solidVoxels: number;
     drilledCount: number;
     collapsedRatio: number;
+    /** Campaign mission of the current level (null = free play). */
+    missionId: string | null;
     activeDebris: number;
     activeTelegraphs: number;
     stars: number;
@@ -72,6 +90,8 @@ export interface UndermineDebugApi {
   };
   startPlay: () => void;
   loadSeed: (seedCode: string, levelOptions?: LevelLoadOptions) => void;
+  /** Loads a campaign mission by id, ignoring lock state (QA). Returns false for unknown ids. */
+  startMission: (missionId: string) => boolean;
   /** Sets the current level's C4 loadout (number = fixed charges, null = free play). Reloads nothing. */
   setC4Loadout: (charges: number | null) => void;
   triggerTestDrill: (steps?: number) => { broken: number; detached: number };
@@ -117,6 +137,8 @@ export class GameEngine {
   /** Blast waiting for its detachment pass, so freshly cut debris also gets pushed. */
   private pendingBlastImpulse: { pos: [number, number, number]; radius: number } | null = null;
   private c4BrokenFxCounter = 0;
+  /** Resolved mission goals for the briefing UI (generating a level is not free). */
+  private readonly missionGoalCache = new Map<string, GoalDef[]>();
 
   private ready = false;
   private disposed = false;
@@ -186,6 +208,12 @@ export class GameEngine {
           this.audio.playUiClick();
           this.loadSeed(seedCode, true);
         },
+        onStartMission: (missionId) => {
+          this.audio.unlock();
+          this.audio.playUiClick();
+          this.startMission(missionId, true);
+        },
+        getMissionGoals: (missionId) => this.getMissionGoals(missionId),
         onRetrySeed: () => {
           this.audio.unlock();
           this.audio.playUiClick();
@@ -201,10 +229,14 @@ export class GameEngine {
           this.audio.unlock();
           this.audio.playUiClick();
           if (this.currentLevel) {
+            const missionId = this.getCurrentMissionId();
             this.overlay.showStart(
               this.currentLevel.config.seedCode,
               this.currentLevel.config.archetype,
-              true
+              true,
+              missionId
+                ? { missionId, selectMissionId: missionId, tab: 'contracts' }
+                : { missionId: null }
             );
           }
         },
@@ -251,7 +283,8 @@ export class GameEngine {
             this.hud.setVisible(false);
             this.overlay.showPause(
               this.currentLevel.config.seedCode,
-              this.currentLevel.config.archetype
+              this.currentLevel.config.archetype,
+              this.getCurrentMissionId()
             );
           }
         },
@@ -261,7 +294,7 @@ export class GameEngine {
         },
         onNextSeed: () => {
           this.audio.playUiClick();
-          this.loadSeed(generateRandomSeedCode(this.currentLevel?.config.archetype), true);
+          this.advance(true);
         },
         onScan: () => {
           this.triggerStructuralScan();
@@ -308,11 +341,36 @@ export class GameEngine {
     this.bindEvents();
     this.bindInput();
 
-    // Load initial seed from URL or default ARCH-4821
+    // Initial level (behind the start overlay): ?mission= (if unlocked) > ?seed= (free play) >
+    // the last / recommended campaign mission.
+    const progress = getCampaignProgress();
+    const urlMission = getMission(getMissionFromUrl());
     const urlSeed = getSeedFromUrl();
-    const initialSeed = urlSeed ? parseSeedCode(urlSeed).normalized : 'ARCH-4821';
-    this.loadSeed(initialSeed, false);
-    this.overlay.showStart(initialSeed, parseSeedCode(initialSeed).archetype);
+    const lastMission = getMission(getLastMissionId());
+    let initialMission: MissionDef | undefined;
+    if (urlMission && isMissionUnlocked(progress, urlMission.id)) {
+      initialMission = urlMission;
+    } else if (!urlSeed) {
+      initialMission =
+        lastMission && isMissionUnlocked(progress, lastMission.id)
+          ? lastMission
+          : getRecommendedMission(progress);
+    }
+    if (initialMission) {
+      this.startMission(initialMission.id, false);
+      this.overlay.showStart(this.currentLevel!.config.seedCode, initialMission.blueprint.archetype, false, {
+        missionId: initialMission.id,
+        selectMissionId: initialMission.id,
+        tab: 'contracts',
+      });
+    } else {
+      const initialSeed = urlSeed ? parseSeedCode(urlSeed).normalized : 'ARCH-4821';
+      this.loadSeed(initialSeed, false);
+      this.overlay.showStart(initialSeed, parseSeedCode(initialSeed).archetype, false, {
+        missionId: null,
+        tab: 'freeplay',
+      });
+    }
     this.hud.setVisible(false);
 
     this.ready = true;
@@ -487,7 +545,7 @@ export class GameEngine {
         this.audio.unlock();
         this.audio.playUiClick();
         const playNow = this.overlay.getMode() === 'hidden';
-        this.loadSeed(generateRandomSeedCode(this.currentLevel?.config.archetype), playNow);
+        this.advance(playNow);
         return;
       }
 
@@ -529,7 +587,8 @@ export class GameEngine {
         if (this.overlay.getMode() === 'hidden' && this.currentLevel) {
           this.overlay.showPause(
             this.currentLevel.config.seedCode,
-            this.currentLevel.config.archetype
+            this.currentLevel.config.archetype,
+            this.getCurrentMissionId()
           );
           this.hud.setVisible(false);
         }
@@ -587,7 +646,11 @@ export class GameEngine {
     this.currentLevel = generated;
     this.currentGrid = generated.grid;
 
-    setSeedInUrl(generated.config.seedCode);
+    if (generated.config.missionId) {
+      setMissionInUrl(generated.config.missionId);
+    } else {
+      setSeedInUrl(generated.config.seedCode);
+    }
 
     // Reset physics, FX, and mesher
     this.detachment.reset(this.currentGrid);
@@ -636,6 +699,83 @@ export class GameEngine {
   /** Options the current level was loaded with (undefined = free play). */
   getCurrentLevelOptions(): LevelLoadOptions | undefined {
     return this.lastLevelOptions;
+  }
+
+  /** Level options for a campaign mission (pinned blueprint, issued loadout, mission id). */
+  static missionLevelOptions(mission: MissionDef): LevelLoadOptions {
+    return {
+      build: { variant: mission.blueprint.variant, armor: mission.blueprint.armor },
+      loadout: { c4Charges: mission.loadout.c4Charges },
+      missionId: mission.id,
+    };
+  }
+
+  /**
+   * Starts a campaign mission by id. Lock state is the UI's job (the overlay only offers
+   * unlocked missions); this loads whatever it is given. Returns false for an unknown id.
+   */
+  startMission(missionId: string, enterPlay: boolean): boolean {
+    const mission = getMission(missionId);
+    if (!mission) return false;
+    const seedCode = formatSeedCode(mission.blueprint.archetype, mission.blueprint.seedNum);
+    this.loadSeed(seedCode, enterPlay, GameEngine.missionLevelOptions(mission));
+    setLastMissionId(mission.id);
+    return true;
+  }
+
+  /** Mission id of the current level (null = free play). */
+  getCurrentMissionId(): string | null {
+    return getMission(this.currentLevel?.config.missionId)?.id ?? null;
+  }
+
+  /**
+   * [N] / touch "next": in a mission, go to the next mission once this one is cleared (and the
+   * next one is unlocked); in free play, a random seed of the same archetype.
+   */
+  private advance(enterPlay: boolean): void {
+    const missionId = this.getCurrentMissionId();
+    if (!missionId) {
+      this.loadSeed(generateRandomSeedCode(this.currentLevel?.config.archetype), enterPlay);
+      return;
+    }
+    const progress = getCampaignProgress();
+    const next = getNextMissionInOrder(missionId);
+    if (isMissionCleared(progress, missionId) && next && isMissionUnlocked(progress, next.id)) {
+      this.startMission(next.id, enterPlay);
+    } else {
+      this.hud.showToast(
+        isMissionCleared(progress, missionId)
+          ? 'NEXT MISSION LOCKED — OPEN MISSION SELECT'
+          : 'CLEAR THIS MISSION FIRST — [R] RETRY',
+        'amber'
+      );
+    }
+  }
+
+  /** Resolved objectives of a mission's level (cached; generates the level once if needed). */
+  private getMissionGoals(missionId: string): GoalDef[] | null {
+    const cached = this.missionGoalCache.get(missionId);
+    if (cached) return cached;
+    const mission = getMission(missionId);
+    if (!mission) return null;
+    try {
+      let goals: GoalDef[];
+      if (this.currentLevel && this.currentLevel.config.missionId === mission.id) {
+        goals = this.currentLevel.config.goals;
+      } else {
+        const level = generateLevel(
+          { archetype: mission.blueprint.archetype, seedNum: mission.blueprint.seedNum },
+          this.modules,
+          { variant: mission.blueprint.variant, armor: mission.blueprint.armor }
+        );
+        goals = resolveMissionGoals(mission, level.metrics, level.config.regions);
+      }
+      this.missionGoalCache.set(missionId, goals);
+      return goals;
+    } catch (err) {
+      console.warn('Mission briefing goals unavailable:', err);
+      return null;
+    }
   }
 
   private triggerStructuralScan(): void {
@@ -701,8 +841,8 @@ export class GameEngine {
       case 'disabled':
         this.hud.showToast(
           this.currentLevel?.config.loadout?.c4Charges === 0
-            ? 'NO C4 ISSUED FOR THIS LEVEL'
-            : 'UNLOCK C4 DEMOLITION PACK AT 20★',
+            ? 'NO C4 ISSUED FOR THIS MISSION'
+            : 'C4 PACK: CLEAR ACT II FINALE (GORGE VIADUCT)',
           'amber'
         );
         break;
@@ -1005,6 +1145,7 @@ export class GameEngine {
         solidVoxels: this.currentGrid?.countSolid() ?? 0,
         drilledCount: this.session?.drilledCount ?? 0,
         collapsedRatio: this.session?.collapsedRatio ?? 0,
+        missionId: this.getCurrentMissionId(),
         activeDebris: this.detachment.getActiveBodies().length,
         activeTelegraphs: this.detachment.getActiveTelegraphs().length,
         stars: this.session?.starsEarned ?? 0,
@@ -1022,6 +1163,14 @@ export class GameEngine {
         this.loadSeed(seedCode, false, levelOptions);
         this.overlay.hide();
         this.hud.setVisible(true);
+      },
+      startMission: (missionId: string) => {
+        const ok = this.startMission(missionId.toLowerCase(), false);
+        if (ok) {
+          this.overlay.hide();
+          this.hud.setVisible(true);
+        }
+        return ok;
       },
       setC4Loadout: (charges: number | null) => {
         if (!this.currentLevel) return;

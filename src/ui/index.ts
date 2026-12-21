@@ -7,11 +7,14 @@ export {
   OverlayController,
   type OverlayCallbacks,
   type OverlayMode,
+  type StartTab,
   type VictoryStats,
 } from './overlay';
 export {
   generateRandomSeedCode,
+  getMissionFromUrl,
   getSeedFromUrl,
+  setMissionInUrl,
   setSeedInUrl,
 } from './seedControls';
 export {

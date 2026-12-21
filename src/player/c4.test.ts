@@ -239,7 +239,7 @@ function breakMany(s: LevelSession, cause: VoxelBreakCause, n: number): void {
     { id: 'g2', star: 2, type: 'preserve', label: 'keep annex', target: 80, regionId: 'annex' },
   ]);
   breakMany(s, 'drill', 200);
-  check(!s.getGoalProgress()[1].completed, 'preserve is a not-completed stub (TODO)');
+  check(!s.getGoalProgress()[1].completed, 'preserve with an unknown region never completes');
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

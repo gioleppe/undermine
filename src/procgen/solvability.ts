@@ -18,6 +18,10 @@ export interface AttackStep {
   center: [number, number, number];
   /** Sphere radius in voxels. */
   radius: number;
+  /** Optional axis-aligned box half extents (voxels); replaces the sphere when set. */
+  box?: [number, number, number];
+  /** Skip voxels inside `preserve` regions (a careful player does not drill the annex). */
+  spare?: boolean;
   /** true = C4 breach (destroys Armored Steel too); false = drill/burst (steel survives). */
   piercing: boolean;
 }
@@ -37,7 +41,22 @@ export interface AttackResult {
   coresDroppedRatio: number;
   /** Fraction of the voxels inside `preserve` regions that are still standing. */
   preservedRatio: number;
+  /** Structural voxels inside `preserve` regions at t0 (0 when there are none). */
+  preserveVoxels: number;
+  /** Voxels removed by non-piercing (drill / burst) steps — the in-game "drilled" counter. */
+  drilledVoxels: number;
+  /** Largest single detached cluster (in-game "largest single drop", Mega-Drop). */
+  largestDrop: number;
+  /** Number of separate detachments of at least `SIM_MIN_DROP_VOXELS` voxels. */
+  dropEvents: number;
+  /** Most such detachments produced by a single phase (≈ in-game Chain Reaction). */
+  maxPhaseDropEvents: number;
+  /** Such detachments per phase, in phase order. */
+  phaseDropEvents: number[];
 }
+
+/** Smallest detached cluster counted as a "drop" event in `AttackResult.dropEvents`. */
+export const SIM_MIN_DROP_VOXELS = 20;
 
 function cloneGrid(src: VoxelGrid): VoxelGrid {
   const g = new VoxelGrid(src.width, src.height, src.depth);
@@ -66,11 +85,19 @@ function isStructural(mat: number): boolean {
   return mat !== VoxelMaterial.Air && mat !== VoxelMaterial.Bedrock;
 }
 
-type KillFn = (idx: number, viaDetach: boolean) => void;
+/** `drilled` = removed by a non-piercing (drill / burst) step. */
+type KillFn = (idx: number, viaDetach: boolean, drilled?: boolean) => void;
 
+type CarveFn = (grid: VoxelGrid, kill: KillFn, preserveMask: Uint8Array) => void;
+
+/**
+ * Runs one or more carve phases on a copy of the grid. The structure settles after every
+ * phase (a phase = things that happen within a few seconds in game: one finished cut, or one
+ * C4 detonation sequence), so `maxPhaseDropEvents` approximates a Chain Reaction count.
+ */
 function runSim(
   source: VoxelGrid,
-  carve: (grid: VoxelGrid, kill: KillFn, preserveMask: Uint8Array) => void,
+  phases: readonly CarveFn[],
   regions?: readonly LevelRegion[]
 ): AttackResult {
   const grid = cloneGrid(source);
@@ -93,10 +120,16 @@ function runSim(
   let removed = 0;
   let detached = 0;
   let coresGone = 0;
+  let drilled = 0;
+  let largestDrop = 0;
+  let dropEvents = 0;
+  let maxPhaseDropEvents = 0;
+  const phaseDropEvents: number[] = [];
 
-  const kill: KillFn = (idx, viaDetach) => {
+  const kill: KillFn = (idx, viaDetach, viaDrill) => {
     const m = mats[idx];
     if (!isStructural(m)) return;
+    if (viaDrill) drilled++;
     if (!preserveMask[idx]) {
       if (viaDetach) detached++;
       else removed++;
@@ -105,32 +138,40 @@ function runSim(
     mats[idx] = VoxelMaterial.Air;
   };
 
-  carve(grid, kill, preserveMask);
+  for (const carve of phases) {
+    carve(grid, kill, preserveMask);
+    let phaseDrops = 0;
 
-  // Settle: detach floating clusters, fracture failing necks, repeat until stable.
-  for (let iter = 0; iter < 80; iter++) {
-    let changed = false;
+    // Settle: detach floating clusters, fracture failing necks, repeat until stable.
+    for (let iter = 0; iter < 80; iter++) {
+      let changed = false;
 
-    const conn = findConnectivity(grid);
-    for (const cluster of conn.detachedClusters) {
-      for (let i = 0; i < cluster.indices.length; i++) {
-        kill(cluster.indices[i], true);
-        changed = true;
-      }
-    }
-
-    const stress = analyzeStructuralStress(grid);
-    for (const failure of stress.failures) {
-      for (const idx of failure.neckVoxels) {
-        if (isStructural(mats[idx])) {
-          // Neck voxels crumble (the game removes them, then the mass above detaches).
-          kill(idx, true);
+      const conn = findConnectivity(grid);
+      for (const cluster of conn.detachedClusters) {
+        largestDrop = Math.max(largestDrop, cluster.indices.length);
+        if (cluster.indices.length >= SIM_MIN_DROP_VOXELS) phaseDrops++;
+        for (let i = 0; i < cluster.indices.length; i++) {
+          kill(cluster.indices[i], true);
           changed = true;
         }
       }
-    }
 
-    if (!changed) break;
+      const stress = analyzeStructuralStress(grid);
+      for (const failure of stress.failures) {
+        for (const idx of failure.neckVoxels) {
+          if (isStructural(mats[idx])) {
+            // Neck voxels crumble (the game removes them, then the mass above detaches).
+            kill(idx, true);
+            changed = true;
+          }
+        }
+      }
+
+      if (!changed) break;
+    }
+    dropEvents += phaseDrops;
+    maxPhaseDropEvents = Math.max(maxPhaseDropEvents, phaseDrops);
+    phaseDropEvents.push(phaseDrops);
   }
 
   let preserveLeft = 0;
@@ -148,6 +189,42 @@ function runSim(
     detachedRatio: detached / Math.max(1, structural - removed),
     coresDroppedRatio: cores > 0 ? coresGone / cores : 1,
     preservedRatio: preserveTotal > 0 ? preserveLeft / preserveTotal : 1,
+    preserveVoxels: preserveTotal,
+    drilledVoxels: drilled,
+    largestDrop,
+    dropEvents,
+    maxPhaseDropEvents,
+    phaseDropEvents,
+  };
+}
+
+function carveSteps(steps: readonly AttackStep[]): CarveFn {
+  return (grid, kill, preserveMask) => {
+    const mats = grid.materials;
+    for (const step of steps) {
+      const [cx, cy, cz] = step.center;
+      const box = step.box;
+      const ext: [number, number, number] = box ?? [step.radius, step.radius, step.radius];
+      const r2 = step.radius * step.radius;
+      for (let y = Math.max(2, Math.floor(cy - ext[1])); y <= Math.min(grid.height - 1, Math.ceil(cy + ext[1])); y++) {
+        for (let z = Math.max(0, Math.floor(cz - ext[2])); z <= Math.min(grid.depth - 1, Math.ceil(cz + ext[2])); z++) {
+          for (let x = Math.max(0, Math.floor(cx - ext[0])); x <= Math.min(grid.width - 1, Math.ceil(cx + ext[0])); x++) {
+            if (!box) {
+              const dx = x - cx;
+              const dy = y - cy;
+              const dz = z - cz;
+              if (dx * dx + dy * dy + dz * dz > r2) continue;
+            }
+            const idx = grid.index(x, y, z);
+            const m = mats[idx];
+            if (!isStructural(m)) continue;
+            if (!step.piercing && m === VoxelMaterial.ArmoredSteel) continue;
+            if (step.spare && preserveMask[idx]) continue;
+            kill(idx, false, !step.piercing);
+          }
+        }
+      }
+    }
   };
 }
 
@@ -157,33 +234,19 @@ export function simulateAttack(
   steps: readonly AttackStep[],
   regions?: readonly LevelRegion[]
 ): AttackResult {
-  return runSim(
-    source,
-    (grid, kill) => {
-      const mats = grid.materials;
-      for (const step of steps) {
-        const [cx, cy, cz] = step.center;
-        const r = step.radius;
-        const r2 = r * r;
-        for (let y = Math.max(2, Math.floor(cy - r)); y <= Math.min(grid.height - 1, Math.ceil(cy + r)); y++) {
-          for (let z = Math.max(0, Math.floor(cz - r)); z <= Math.min(grid.depth - 1, Math.ceil(cz + r)); z++) {
-            for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(grid.width - 1, Math.ceil(cx + r)); x++) {
-              const dx = x - cx;
-              const dy = y - cy;
-              const dz = z - cz;
-              if (dx * dx + dy * dy + dz * dz > r2) continue;
-              const idx = grid.index(x, y, z);
-              const m = mats[idx];
-              if (!isStructural(m)) continue;
-              if (!step.piercing && m === VoxelMaterial.ArmoredSteel) continue;
-              kill(idx, false);
-            }
-          }
-        }
-      }
-    },
-    regions
-  );
+  return runSim(source, [carveSteps(steps)], regions);
+}
+
+/**
+ * Applies groups of attack steps one after another, settling the structure after each
+ * group (e.g. drill cuts one pier at a time, then one C4 detonation sequence).
+ */
+export function simulatePhases(
+  source: VoxelGrid,
+  phases: ReadonlyArray<readonly AttackStep[]>,
+  regions?: readonly LevelRegion[]
+): AttackResult {
+  return runSim(source, phases.map(carveSteps), regions);
 }
 
 /** Voxel radius of a C4 breach sphere (~1.05 m). */
@@ -204,7 +267,7 @@ export function simulateDrillEverything(
 ): AttackResult {
   return runSim(
     source,
-    (grid, kill, preserveMask) => {
+    [(grid, kill, preserveMask) => {
       const mats = grid.materials;
       for (let y = 2; y <= Math.min(grid.height - 1, SIM_DRILL_REACH_Y); y++) {
         for (let z = 0; z < grid.depth; z++) {
@@ -212,11 +275,11 @@ export function simulateDrillEverything(
             const idx = grid.index(x, y, z);
             const m = mats[idx];
             if (!isStructural(m) || m === VoxelMaterial.ArmoredSteel || preserveMask[idx]) continue;
-            kill(idx, false);
+            kill(idx, false, true);
           }
         }
       }
-    },
+    }],
     regions
   );
 }

@@ -520,6 +520,13 @@ export class DetachmentSystem {
     // 5. Process impact shatters outside main iteration (throttled per frame for mobile stability).
     for (let s = 0; s < toShatter.length; s++) {
       const { debris, impactForce } = toShatter[s];
+
+      // An earlier shatter this frame may have evicted this body to respect the body cap
+      // (spawnDebrisBody). It is already disposed and credited: touching its rigid body
+      // would trap inside the Rapier WASM and poison the whole physics world.
+      const idx = this.bodies.indexOf(debris);
+      if (idx < 0 || debris.disposed) continue;
+
       const pieces = debris.splitForShatter(grid);
       const pos = debris.getWorldPosition();
       const linVel = debris.getLinearVelocity();
@@ -528,10 +535,7 @@ export class DetachmentSystem {
       const parentCountedCollapsed = debris.countedAsCollapsed;
       const parentCountedCores = debris.countedCoresDropped;
 
-      const idx = this.bodies.indexOf(debris);
-      if (idx >= 0) {
-        this.bodies.splice(idx, 1);
-      }
+      this.bodies.splice(idx, 1);
       this.bodyByHandle.delete(debris.body.handle);
       debris.dispose(this.physicsWorld, this.scene);
 
@@ -654,6 +658,7 @@ export class DetachmentSystem {
     const radiusSq = radius * radius;
     for (let i = 0; i < this.bodies.length; i++) {
       const debris = this.bodies[i];
+      if (debris.disposed) continue;
       const [bx, by, bz] = debris.getWorldPosition();
       const dx = bx - center[0];
       const dy = by - center[1];

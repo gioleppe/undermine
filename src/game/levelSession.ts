@@ -11,6 +11,9 @@ import {
 import type { GeneratedLevel } from '../procgen';
 import type { VoxelGrid } from '../voxel';
 import type { HudProgressData, VictoryStats } from '../ui';
+import { getMission } from '../campaign/missions';
+import { resolveMissionGoals } from '../campaign/objectives';
+import { applyMissionClear } from '../campaign/campaignStore';
 
 const CHAIN_REACTION_WINDOW_SEC = 3.0;
 
@@ -36,6 +39,12 @@ export class LevelSession {
   cleared = false;
   sandboxContinue = false;
 
+  /** Live grid (mutated by the engine), used to measure `preserve` regions. */
+  private readonly grid: VoxelGrid;
+  /** `preserve` goals: structural voxel indices inside the region at level start. */
+  private readonly preserveIndices = new Map<string, Int32Array>();
+  /** `preserve` goals: % of those voxels still in the grid (0–100). */
+  private readonly preservedPct = new Map<string, number>();
   private readonly detachmentTimestamps: number[] = [];
   private readonly completedGoalIds = new Set<string>();
   private goalProgress: GoalProgress[];
@@ -45,6 +54,19 @@ export class LevelSession {
     this.config = level.config;
     this.metrics = level.metrics;
     this.playerSpawn = level.playerSpawn;
+    this.grid = level.grid;
+
+    // Campaign missions use their authored objectives; free play keeps the seed-derived goals.
+    const mission = getMission(this.config.missionId);
+    if (mission) {
+      this.config.goals = resolveMissionGoals(mission, this.metrics, this.config.regions);
+    }
+    for (const goal of this.config.goals) {
+      if (goal.type === 'preserve' && goal.regionId && !this.preserveIndices.has(goal.regionId)) {
+        this.preserveIndices.set(goal.regionId, this.collectRegionVoxels(goal.regionId));
+        this.preservedPct.set(goal.regionId, 100);
+      }
+    }
 
     this.goalProgress = this.config.goals.map((goal) => ({
       goal,
@@ -81,6 +103,46 @@ export class LevelSession {
       if (gp.completed) stars++;
     }
     return stars;
+  }
+
+  /** % (0–100) of a preserve region's original structural voxels still in the grid. */
+  getPreservedPercent(regionId: string): number {
+    return this.preservedPct.get(regionId) ?? 0;
+  }
+
+  private collectRegionVoxels(regionId: string): Int32Array {
+    const region = this.config.regions?.find((r) => r.id === regionId);
+    const g = this.grid;
+    if (!region || !g) return new Int32Array(0);
+    const out: number[] = [];
+    for (let y = Math.max(0, region.min[1]); y <= Math.min(g.height - 1, region.max[1]); y++) {
+      for (let z = Math.max(0, region.min[2]); z <= Math.min(g.depth - 1, region.max[2]); z++) {
+        for (let x = Math.max(0, region.min[0]); x <= Math.min(g.width - 1, region.max[0]); x++) {
+          const idx = g.index(x, y, z);
+          const m = g.materials[idx];
+          if (m !== VoxelMaterial.Air && m !== VoxelMaterial.Bedrock) out.push(idx);
+        }
+      }
+    }
+    return Int32Array.from(out);
+  }
+
+  /** Re-measures every preserve region (cheap: one pass over its original voxels). */
+  private refreshPreserved(): void {
+    if (this.preserveIndices.size === 0) return;
+    const mats = this.grid?.materials;
+    for (const [regionId, indices] of this.preserveIndices) {
+      if (indices.length === 0 || !mats) {
+        this.preservedPct.set(regionId, 0);
+        continue;
+      }
+      let standing = 0;
+      for (let i = 0; i < indices.length; i++) {
+        const m = mats[indices[i]];
+        if (m !== VoxelMaterial.Air && m !== VoxelMaterial.Bedrock) standing++;
+      }
+      this.preservedPct.set(regionId, (100 * standing) / indices.length);
+    }
   }
 
   getGoalProgress(): GoalProgress[] {
@@ -230,6 +292,8 @@ export class LevelSession {
     if (!active) return;
     if (!this.cleared) {
       this.elapsedSeconds += dt;
+      // Falling debris can crush the preserved structure at any time: measure every frame.
+      this.refreshPreserved();
     }
     this.evaluateGoals();
   }
@@ -246,11 +310,15 @@ export class LevelSession {
       if (primaryGoal.type === 'collapse_percent') {
         primaryCompleted = pct >= primaryGoal.target;
       } else if (primaryGoal.type === 'drop_cores') {
-        // Complete when all core voxels have dropped (or >=95% of core voxels dropped/broken)
+        // Complete when ≥85% of the core voxels have dropped/broken
         primaryCompleted =
           this.totalCoreVoxels > 0 &&
           this.coresDropped >= Math.max(1, Math.ceil(this.totalCoreVoxels * 0.85));
       }
+    }
+    if (primaryCompleted && !this.cleared) {
+      // Stars are decided now: measure preserve regions at this exact moment.
+      this.refreshPreserved();
     }
 
     this.goalProgress = this.config.goals.map((goal) => {
@@ -290,12 +358,13 @@ export class LevelSession {
           current = this.burstsUsed;
           completed = primaryCompleted && this.burstsUsed === 0;
           break;
-        case 'preserve':
-          // TODO(preserve): measure the % of region `goal.regionId` (config.regions) still standing
-          // and complete when primaryCompleted && standing% >= goal.target. Implemented by another agent.
-          current = 0;
-          completed = false;
+        case 'preserve': {
+          const standing = goal.regionId ? this.getPreservedPercent(goal.regionId) : 0;
+          // Floor so the HUD never shows "85/85%" for a 84.6% that does not count.
+          current = Math.floor(standing);
+          completed = primaryCompleted && standing >= goal.target;
           break;
+        }
       }
 
       if (completed) {
@@ -317,25 +386,50 @@ export class LevelSession {
     if (primaryCompleted && !this.cleared) {
       this.cleared = true;
       const stars = Math.max(1, this.starsEarned);
-      const { isNewBest } = recordSeedResult(this.config.seedCode, {
-        stars,
-        time: this.elapsedSeconds,
-        drilled: this.drilledCount,
-        largestDrop: this.largestDrop,
-      });
+      const missionId = getMission(this.config.missionId)?.id;
+      let isNewBest: boolean;
+      let campaign: VictoryStats['campaign'];
+      if (missionId) {
+        // Campaign: mission record + reward + unlocks. Free-play seed records are untouched.
+        campaign = applyMissionClear(
+          missionId,
+          {
+            stars,
+            time: this.elapsedSeconds,
+            drilled: this.drilledCount,
+            charges: this.chargesUsed,
+            largestDrop: this.largestDrop,
+          },
+          this.goalProgress
+        );
+        isNewBest = campaign.isNewBest;
+      } else {
+        // Free play: seed records only, never campaign progress.
+        isNewBest = recordSeedResult(this.config.seedCode, {
+          stars,
+          time: this.elapsedSeconds,
+          drilled: this.drilledCount,
+          largestDrop: this.largestDrop,
+        }).isNewBest;
+      }
 
       this.lastVictoryStats = {
         seedCode: this.config.seedCode,
+        missionId,
         stars,
         elapsedSeconds: this.elapsedSeconds,
         drilledCount: this.drilledCount,
         largestDrop: this.largestDrop,
         collapsedRatio: this.collapsedRatio,
+        chargesUsed: this.chargesUsed,
         isNewBest,
+        goals: this.goalProgress.map((g) => ({ goal: { ...g.goal }, current: g.current, completed: g.completed })),
+        campaign,
       };
 
       gameEvents.emit('level:cleared', {
         seedCode: this.config.seedCode,
+        missionId,
         stars,
         elapsedSeconds: this.elapsedSeconds,
         drilledCount: this.drilledCount,

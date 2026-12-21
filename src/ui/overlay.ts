@@ -1,43 +1,79 @@
 import {
   ARCHETYPE_IDS,
-  CONTRACT_DEFS,
   UPGRADE_DEFS,
-  getContractStars,
-  getNextRecommendedContract,
+  getMissionRecord,
   getSeedRecord,
   getSettings,
   getTotalStars,
-  isContractUnlocked,
   isUpgradeUnlocked,
   parseSeedCode,
   updateSettings,
   type ArchetypeId,
+  type GoalDef,
+  type GoalProgress,
   type SaveSettings,
   type UpgradeId,
 } from '../core';
+import {
+  ACTS,
+  describeObjectiveSpec,
+  getAct,
+  getActMissions,
+  getActStars,
+  getCampaignProgress,
+  getMission,
+  getMissionLockState,
+  getMissionStars,
+  getRank,
+  getRecommendedMission,
+  getRewardMission,
+  isActUnlocked,
+  type CampaignUnlock,
+  type MissionClearResult,
+  type MissionDef,
+} from '../campaign';
 import { generateRandomSeedCode } from './seedControls';
 import { pwaController } from './pwa';
 
 export type OverlayMode = 'hidden' | 'start' | 'pause' | 'victory';
 
+export type StartTab = 'contracts' | 'freeplay' | 'upgrades';
+
 export interface OverlayCallbacks {
   onResume: () => void;
+  /** Free play: load a seed. */
   onStartSeed: (seedCode: string) => void;
+  /** Campaign: deploy a mission by id (`a2m3`). */
+  onStartMission: (missionId: string) => void;
+  /** Retry the current level (same seed / same mission). */
   onRetrySeed: () => void;
+  /** Free play: random seed of an archetype. */
   onNextSeed: (archetype?: ArchetypeId) => void;
   onToggleMute: () => void;
   onToggleKnockback: () => void;
   onOpenContracts?: () => void;
+  /**
+   * Resolved objectives (labels with exact targets) for a mission's generated level, or null
+   * if not available. Used by the mission briefing; may generate the level (cached by caller).
+   */
+  getMissionGoals?: (missionId: string) => GoalDef[] | null;
 }
 
 export interface VictoryStats {
   seedCode: string;
+  /** Campaign mission id (undefined in free play). */
+  missionId?: string;
   stars: number;
   elapsedSeconds: number;
   drilledCount: number;
   largestDrop: number;
   collapsedRatio: number;
+  chargesUsed: number;
   isNewBest: boolean;
+  /** Goal breakdown at the moment the primary completed. */
+  goals: GoalProgress[];
+  /** Campaign clear payload (reward, unlocks, next mission…). Undefined in free play. */
+  campaign?: MissionClearResult;
 }
 
 const OVERLAY_STYLE_ID = 'undermine-overlay-style';
@@ -57,8 +93,9 @@ const OVERLAY_CSS = `
   position: fixed;
   inset: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
+  overflow-y: auto;
   padding: 20px;
   background: radial-gradient(circle at center, rgba(16, 19, 24, 0.72), rgba(8, 10, 13, 0.9));
   backdrop-filter: blur(4px);
@@ -72,6 +109,7 @@ const OVERLAY_CSS = `
 .um-panel {
   width: 100%;
   max-width: 560px;
+  margin: auto 0;
   background: #14171c;
   border: 1px solid rgba(156, 163, 175, 0.35);
   border-top: 4px solid #f59e0b;
@@ -599,6 +637,87 @@ const OVERLAY_CSS = `
   font-size: 10px;
   color: #9ca3af;
 }
+
+.um-contract-card.is-cleared {
+  border-color: rgba(34, 197, 94, 0.45);
+}
+
+.um-tier-tagline {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: #6b7280;
+}
+
+.um-mission-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: #0e1115;
+  border: 1px solid rgba(156, 163, 175, 0.25);
+  touch-action: pan-y;
+}
+
+.um-mission-title {
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #f9fafb;
+}
+
+.um-mission-sub {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #9ca3af;
+}
+
+.um-mission-text {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #e5e7eb;
+}
+
+.um-mission-intel {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #fbbf24;
+}
+
+.um-goal-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #d1d5db;
+}
+
+.um-goal-line.is-done {
+  color: #86efac;
+}
+
+.um-goal-line .um-goal-star {
+  color: #f59e0b;
+  margin-right: 6px;
+}
+
+.um-unlock-line {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fde68a;
+  padding: 6px 9px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.um-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 `;
 
 function injectOverlayStyle(): void {
@@ -618,23 +737,17 @@ function formatTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
-function formatUpgradeShort(id: UpgradeId): string {
-  switch (id) {
-    case 'carbideBit':
-      return 'CARBIDE';
-    case 'seismicCharge':
-      return 'SEISMIC';
-    case 'structuralScanner':
-      return 'SCANNER';
-    case 'c4Charges':
-      return 'C4';
-    case 'overdriveHammer':
-      return 'OVERDRIVE';
-    case 'shapedC4':
-      return 'SHAPED C4';
-    case 'tectonicResonator':
-      return 'TECTONIC';
-  }
+function starText(stars: number): string {
+  const n = Math.max(0, Math.min(3, Math.round(stars)));
+  return '★'.repeat(n) + '☆'.repeat(3 - n);
+}
+
+function upgradeName(id: UpgradeId): string {
+  return UPGRADE_DEFS.find((u) => u.id === id)?.name ?? id;
+}
+
+function missionCode(m: MissionDef): string {
+  return `${m.actIndex}-${m.index}`;
 }
 
 export class OverlayController {
@@ -646,7 +759,11 @@ export class OverlayController {
   private selectedArchetype: ArchetypeId = 'ARCH';
   private currentSeed = 'ARCH-4821';
   private hasActiveLevel = false;
-  private startTab: 'contracts' | 'freeplay' | 'upgrades' = 'contracts';
+  private startTab: StartTab = 'contracts';
+  /** Mission highlighted in the Contracts tab. */
+  private selectedMissionId: string | null = null;
+  /** Mission of the active level (null = free play). */
+  private activeMissionId: string | null = null;
 
   constructor(callbacks: OverlayCallbacks, container?: HTMLElement | null) {
     this.callbacks = callbacks;
@@ -696,21 +813,35 @@ export class OverlayController {
     }
   }
 
-  showStart(currentSeed: string, archetype: ArchetypeId, hasActiveLevel?: boolean): void {
+  /**
+   * Start / mission-select screen. `opts.missionId` = mission of the active level (null for
+   * free play; omitted = unchanged); `opts.selectMissionId` highlights a mission in the
+   * Contracts tab; `opts.tab` switches tab.
+   */
+  showStart(
+    currentSeed: string,
+    archetype: ArchetypeId,
+    hasActiveLevel?: boolean,
+    opts?: { missionId?: string | null; selectMissionId?: string | null; tab?: StartTab }
+  ): void {
     this.mode = 'start';
     this.currentSeed = currentSeed;
     this.selectedArchetype = archetype;
     if (hasActiveLevel !== undefined) {
       this.hasActiveLevel = hasActiveLevel;
     }
+    if (opts?.missionId !== undefined) this.activeMissionId = opts.missionId;
+    if (opts?.selectMissionId) this.selectedMissionId = opts.selectMissionId;
+    if (opts?.tab) this.startTab = opts.tab;
     this.setActive(true);
     this.renderStart();
   }
 
-  showPause(currentSeed: string, archetype: ArchetypeId): void {
+  showPause(currentSeed: string, archetype: ArchetypeId, missionId?: string | null): void {
     this.mode = 'pause';
     this.currentSeed = currentSeed;
     this.selectedArchetype = archetype;
+    if (missionId !== undefined) this.activeMissionId = missionId;
     this.hasActiveLevel = true;
     this.setActive(true);
     this.renderPause();
@@ -720,6 +851,8 @@ export class OverlayController {
     this.mode = 'victory';
     this.currentSeed = stats.seedCode;
     this.selectedArchetype = parseSeedCode(stats.seedCode).archetype;
+    this.activeMissionId = stats.missionId ?? null;
+    if (stats.missionId) this.selectedMissionId = stats.campaign?.nextMissionId ?? stats.missionId;
     this.hasActiveLevel = true;
     this.setActive(true);
     this.renderVictory(stats);
@@ -797,85 +930,124 @@ export class OverlayController {
     }).join('');
   }
 
-  private renderContractsTab(totalStars: number): string {
-    const tiers = [1, 2, 3, 4, 5, 6] as const;
+  private lockLabel(missionId: string): string {
+    const p = getCampaignProgress();
+    const lock = getMissionLockState(p, missionId);
+    switch (lock.reason) {
+      case null:
+        return '';
+      case 'act_locked':
+        return 'Act locked';
+      case 'previous_mission': {
+        const prev = getMission(lock.requiresMissionId);
+        return prev ? `Clear ${prev.title}` : 'Locked';
+      }
+      case 'finale_stars':
+        return `Needs ${lock.gateNeeded}★ (${lock.gateStars}/${lock.gateNeeded})`;
+    }
+  }
+
+  private renderContractsTab(): string {
+    const p = getCampaignProgress();
+    const selected = getMission(this.selectedMissionId) ?? getRecommendedMission(p);
+    this.selectedMissionId = selected.id;
+    const acts = ACTS.map((act) => {
+      const unlocked = isActUnlocked(p, act.id);
+      const stars = getActStars(p, act.id);
+      const prevFinale = act.index > 1 ? getActMissions(ACTS[act.index - 2].id).find((m) => m.finale) : undefined;
+      const headRight = unlocked
+        ? `★ ${stars.earned}/${stars.max}`
+        : `🔒 Clear ${this.escapeHtml(prevFinale?.title ?? 'previous act')}`;
+      const cards = getActMissions(act.id)
+        .map((m) => {
+          const lock = getMissionLockState(p, m.id);
+          const s = getMissionStars(p, m.id);
+          const cls = [
+            'um-contract-card',
+            m.id === selected.id ? 'is-selected' : '',
+            s > 0 ? 'is-cleared' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const status = lock.unlocked ? starText(s) : `🔒 ${this.escapeHtml(this.lockLabel(m.id))}`;
+          return `
+            <button type="button" class="${cls}" data-mission-id="${m.id}">
+              <span class="um-contract-title">${missionCode(m)} · ${this.escapeHtml(m.title)}${m.finale ? ' (Finale)' : ''}</span>
+              <span class="um-contract-seed">${this.escapeHtml(m.structure)}</span>
+              <span class="um-contract-meta"><span class="um-contract-stars">${status}</span></span>
+            </button>
+          `;
+        })
+        .join('');
+      return `
+        <div>
+          <div class="um-tier-head">
+            <span>Act ${act.index} · ${this.escapeHtml(act.name)} <span class="um-tier-tagline">${this.escapeHtml(act.tagline)}</span></span>
+            <span class="um-tier-lock">${headRight}</span>
+          </div>
+          <div class="um-contract-grid">${cards}</div>
+        </div>
+      `;
+    }).join('');
     return `
-      <div class="um-contracts-scroll">
-        ${tiers
-          .map((tier) => {
-            const list = CONTRACT_DEFS.filter((c) => c.tier === tier);
-            const first = list[0];
-            if (!first) return '';
-            const tierUnlocked = totalStars >= first.unlockStars;
-            return `
-              <div>
-                <div class="um-tier-head">
-                  <span>${this.escapeHtml(first.tierName)}</span>
-                  <span class="um-tier-lock">${tierUnlocked ? 'UNLOCKED' : `LOCKED · ★ ${first.unlockStars}`}</span>
-                </div>
-                <div class="um-contract-grid">
-                  ${list
-                    .map((c) => {
-                      const contractUnlocked = isContractUnlocked(c, totalStars);
-                      const stars = getContractStars(c);
-                      const starText = '★'.repeat(stars) + '☆'.repeat(3 - stars);
-                      const selected = c.seedCode === this.currentSeed ? ' is-selected' : '';
-                      const missingUpgrade =
-                        c.requiredUpgrade && !isUpgradeUnlocked(c.requiredUpgrade, totalStars)
-                          ? c.requiredUpgrade
-                          : undefined;
-                      const reqBadge = missingUpgrade
-                        ? `<span class="um-req-badge">REQ: ${this.escapeHtml(formatUpgradeShort(missingUpgrade))}</span>`
-                        : '';
-                      const lockLabel = contractUnlocked
-                        ? starText
-                        : totalStars < c.unlockStars
-                          ? `🔒 ★${c.unlockStars}`
-                          : 'LOCKED';
-                      const hintAttr = c.hint ? ` title="${this.escapeAttr(c.hint)}"` : '';
-                      return `
-                        <button
-                          type="button"
-                          class="um-contract-card${selected}"
-                          data-contract-seed="${c.seedCode}"
-                          ${contractUnlocked ? '' : 'disabled'}${hintAttr}
-                        >
-                          <span class="um-contract-title">${this.escapeHtml(c.title)}</span>
-                          <span class="um-contract-seed">${c.seedCode}</span>
-                          <span class="um-contract-meta">
-                            <span class="um-contract-stars">${lockLabel}</span>
-                            ${reqBadge}
-                          </span>
-                        </button>
-                      `;
-                    })
-                    .join('')}
-                </div>
-              </div>
-            `;
-          })
-          .join('')}
+      <div class="um-contracts-scroll">${acts}</div>
+      ${this.renderMissionDetail(selected)}
+    `;
+  }
+
+  private renderMissionDetail(m: MissionDef): string {
+    const act = getAct(m.act);
+    const goals = this.callbacks.getMissionGoals?.(m.id) ?? null;
+    const objectives = m.objectives
+      .map((spec, i) => {
+        const label = goals?.[i]?.label ?? describeObjectiveSpec(spec);
+        return `<div class="um-goal-line"><span><span class="um-goal-star">${'★'.repeat(i + 1)}</span>${this.escapeHtml(label)}</span></div>`;
+      })
+      .join('');
+    const c4 = m.loadout.c4Charges;
+    const shaped = c4 > 0 && isUpgradeUnlocked('shapedC4') ? ' (+1 Shaped C4)' : '';
+    const loadout = `Drill · Burst${c4 > 0 ? ` · C4 ×${c4}${shaped}` : ' · no C4'}`;
+    const armor = m.blueprint.armor === 'heavy' ? 'Heavy armor — C4 required' : m.blueprint.armor === 'light' ? 'Light armor' : 'No steel';
+    const reward = m.reward
+      ? `Reward: ${this.escapeHtml(upgradeName(m.reward))}`
+      : m.rewardNote
+        ? `Reward: ${this.escapeHtml(m.rewardNote)}`
+        : '';
+    const rec = getMissionRecord(m.id);
+    const best = rec
+      ? `Best: ${starText(rec.stars)} · ${rec.bestTime != null ? formatTime(rec.bestTime) : '—'} · ${rec.fewestDrilled ?? '—'} drilled`
+      : 'Not cleared yet';
+    return `
+      <div class="um-mission-detail" data-role="mission-detail">
+        <div class="um-mission-title">${missionCode(m)} · ${this.escapeHtml(m.title)}</div>
+        <div class="um-mission-sub">Act ${act.index} · ${this.escapeHtml(act.name)} · ${this.escapeHtml(m.structure)} · ${armor}</div>
+        <div class="um-mission-text">${this.escapeHtml(m.briefing)}</div>
+        <div class="um-mission-intel">Intel: ${this.escapeHtml(m.intel)}</div>
+        ${objectives}
+        <div class="um-mission-sub">Loadout: ${loadout}${reward ? ` · ${reward}` : ''}</div>
+        <div class="um-mission-sub">${best}</div>
       </div>
     `;
   }
 
-  private renderUpgradesTab(totalStars: number): string {
+  private renderUpgradesTab(): string {
     const disabled = new Set(this.settings.disabledUpgrades ?? []);
     return `
       <div class="um-upgrade-list">
         ${UPGRADE_DEFS.map((u) => {
-          const unlocked = isUpgradeUnlocked(u.id, totalStars);
+          const unlocked = isUpgradeUnlocked(u.id);
           const enabled = unlocked && !disabled.has(u.id);
+          const source = getRewardMission(u.id);
           return `
             <div class="um-upgrade-card ${unlocked ? 'is-unlocked' : 'is-locked'}">
               <div class="um-upgrade-info">
-                <span class="um-upgrade-name">${this.escapeHtml(u.name)} · ★${u.requiredStars}</span>
+                <span class="um-upgrade-name">${this.escapeHtml(u.name)}</span>
                 <span class="um-upgrade-desc">${this.escapeHtml(u.summary)}</span>
               </div>
               ${
                 unlocked
                   ? `<button type="button" class="um-btn" data-toggle-upgrade="${u.id}">${enabled ? 'ON' : 'OFF'}</button>`
-                  : `<span class="um-toggle-state">★ ${totalStars}/${u.requiredStars}</span>`
+                  : `<span class="um-toggle-state">${source ? `Clear ${missionCode(source)} ${this.escapeHtml(source.title)}` : 'Locked'}</span>`
               }
             </div>
           `;
@@ -888,17 +1060,18 @@ export class OverlayController {
     if (!this.backdrop) return;
     this.settings = getSettings();
     const totalStars = getTotalStars();
-    const selectedContract = CONTRACT_DEFS.find((c) => c.seedCode === this.currentSeed);
-    const unlockedCount = UPGRADE_DEFS.filter((u) => isUpgradeUnlocked(u.id, totalStars)).length;
+    const rank = getRank(totalStars);
+    const unlockedCount = UPGRADE_DEFS.filter((u) => isUpgradeUnlocked(u.id)).length;
 
     let tabBody = '';
+    let selectedMission: MissionDef | undefined;
+    let missionLocked = false;
     if (this.startTab === 'contracts') {
-      tabBody = this.renderContractsTab(totalStars);
-      if (selectedContract?.hint) {
-        tabBody += `<div class="um-contract-hint">Hint: ${this.escapeHtml(selectedContract.hint)}</div>`;
-      }
+      tabBody = this.renderContractsTab();
+      selectedMission = getMission(this.selectedMissionId);
+      missionLocked = selectedMission ? !getMissionLockState(getCampaignProgress(), selectedMission.id).unlocked : true;
     } else if (this.startTab === 'upgrades') {
-      tabBody = this.renderUpgradesTab(totalStars);
+      tabBody = this.renderUpgradesTab();
     } else {
       tabBody = `
         <div class="um-section">
@@ -937,14 +1110,24 @@ export class OverlayController {
       `;
     }
 
-    const startLabel =
-      this.startTab === 'contracts' && selectedContract
-        ? `Deploy Contract: ${selectedContract.title}`
-        : 'Deploy Contract';
+    let startLabel = 'Deploy Free Play';
+    if (this.startTab === 'contracts' && selectedMission) {
+      startLabel = missionLocked
+        ? `Locked: ${this.lockLabel(selectedMission.id)}`
+        : `Deploy: ${selectedMission.title}`;
+    } else if (this.startTab === 'upgrades') {
+      startLabel = 'Deploy Free Play';
+    }
+    const startDisabled = this.startTab === 'contracts' && (missionLocked || !selectedMission);
 
     const versionTag = pwaController.getUpdatingToVersion()
       ? `Updating to v${pwaController.getUpdatingToVersion()}...`
       : `v${pwaController.getVersion()}`;
+
+    const startBtn = (primary: boolean): string => `
+      <button type="button" class="um-btn${primary ? ' um-btn-primary' : ''}" data-action="start-demolition"${startDisabled ? ' disabled' : ''}>
+        ${this.escapeHtml(startLabel)}
+      </button>`;
 
     const actionButtons = this.hasActiveLevel
       ? `
@@ -952,16 +1135,10 @@ export class OverlayController {
           <button type="button" class="um-btn um-btn-primary" data-action="resume-demolition">
             Resume Demolition
           </button>
-          <button type="button" class="um-btn" data-action="start-demolition">
-            ${this.escapeHtml(startLabel)}
-          </button>
+          ${startBtn(false)}
         </div>
       `
-      : `
-        <button type="button" class="um-btn um-btn-primary" data-action="start-demolition">
-          ${this.escapeHtml(startLabel)}
-        </button>
-      `;
+      : startBtn(true);
 
     this.backdrop.innerHTML = `
       <div class="um-panel" role="dialog" aria-modal="true" aria-label="UNDERMINE Start">
@@ -970,7 +1147,7 @@ export class OverlayController {
             <h1 class="um-title">UNDERMINE</h1>
             <p class="um-tagline">Read the load paths. Bore the weak substrate. Bring it down. <span style="opacity:0.6">· ${versionTag}</span></p>
           </div>
-          <div class="um-total-stars">★ ${totalStars}</div>
+          <div class="um-total-stars">★ ${totalStars} · ${this.escapeHtml(rank.name)}</div>
         </div>
 
         <div class="um-tabs">
@@ -995,7 +1172,7 @@ export class OverlayController {
 
     this.backdrop.querySelectorAll<HTMLButtonElement>('[data-start-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const nextTab = btn.dataset.startTab as 'contracts' | 'freeplay' | 'upgrades' | undefined;
+        const nextTab = btn.dataset.startTab as StartTab | undefined;
         if (nextTab && nextTab !== this.startTab) {
           this.startTab = nextTab;
           this.renderStart();
@@ -1003,13 +1180,16 @@ export class OverlayController {
       });
     });
 
-    this.backdrop.querySelectorAll<HTMLButtonElement>('[data-contract-seed]').forEach((btn) => {
+    this.backdrop.querySelectorAll<HTMLButtonElement>('[data-mission-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const seed = btn.dataset.contractSeed;
-        if (!seed) return;
-        this.currentSeed = seed;
-        this.selectedArchetype = parseSeedCode(seed).archetype;
+        const id = btn.dataset.missionId;
+        if (!id) return;
+        // Keep the list scroll position across the re-render.
+        const scroll = this.backdrop?.querySelector('.um-contracts-scroll')?.scrollTop ?? 0;
+        this.selectedMissionId = id;
         this.renderStart();
+        const list = this.backdrop?.querySelector('.um-contracts-scroll');
+        if (list) list.scrollTop = scroll;
       });
     });
 
@@ -1029,20 +1209,35 @@ export class OverlayController {
       .querySelector<HTMLButtonElement>('[data-action="resume-demolition"]')
       ?.addEventListener('click', () => this.callbacks.onResume());
 
-    const startBtn = this.backdrop.querySelector<HTMLButtonElement>(
-      '[data-action="start-demolition"]'
-    );
-    startBtn?.addEventListener('click', () => {
-      const code =
-        this.startTab === 'freeplay'
-          ? this.readNormalizedSeedInput()
-          : this.currentSeed;
-      this.callbacks.onStartSeed(code);
-    });
+    this.backdrop
+      .querySelector<HTMLButtonElement>('[data-action="start-demolition"]')
+      ?.addEventListener('click', () => {
+        if (this.startTab === 'contracts') {
+          const id = this.selectedMissionId;
+          if (id && getMissionLockState(getCampaignProgress(), id).unlocked) {
+            this.callbacks.onStartMission(id);
+          }
+          return;
+        }
+        const code = this.startTab === 'freeplay' ? this.readNormalizedSeedInput() : this.currentSeed;
+        this.callbacks.onStartSeed(code);
+      });
+
+    // Bring the selected mission card into view on first render.
+    const sel = this.backdrop.querySelector<HTMLElement>('.um-contract-card.is-selected');
+    const list = this.backdrop.querySelector<HTMLElement>('.um-contracts-scroll');
+    if (sel && list && list.scrollTop === 0) {
+      list.scrollTop = Math.max(0, sel.offsetTop - list.offsetTop - 40);
+    }
   }
 
   private renderPause(): void {
     if (!this.backdrop) return;
+    const mission = getMission(this.activeMissionId);
+    if (mission) {
+      this.renderMissionPause(mission);
+      return;
+    }
     const totalStars = getTotalStars();
     const parsed = parseSeedCode(this.currentSeed);
     const seedKey = `${parsed.archetype}:${parsed.normalized}`;
@@ -1057,7 +1252,7 @@ export class OverlayController {
         <div class="um-panel-header">
           <div>
             <h2 class="um-title um-title-sm">PAUSED</h2>
-            <p class="um-tagline">Active seed: <strong>${this.escapeHtml(this.currentSeed)}</strong></p>
+            <p class="um-tagline">Free play seed: <strong>${this.escapeHtml(this.currentSeed)}</strong></p>
           </div>
           <div class="um-total-stars">★ ${totalStars}</div>
         </div>
@@ -1070,7 +1265,7 @@ export class OverlayController {
         </div>
 
         <button type="button" class="um-btn" data-action="open-contracts">
-          Contracts &amp; Upgrades
+          Campaign &amp; Upgrades
         </button>
 
         <div class="um-section">
@@ -1096,7 +1291,7 @@ export class OverlayController {
           <div class="um-record-box">
             <div class="um-stat">
               <span class="um-stat-label">Stars</span>
-              <span class="um-stat-val">${'★'.repeat(bestStars)}${'☆'.repeat(Math.max(0, 3 - bestStars))}</span>
+              <span class="um-stat-val">${starText(bestStars)}</span>
             </div>
             <div class="um-stat">
               <span class="um-stat-label">Best Time</span>
@@ -1119,18 +1314,73 @@ export class OverlayController {
     `;
 
     this.bindSeedAndSettingsHandlers();
-    this.backdrop
-      .querySelector('[data-action="resume"]')
-      ?.addEventListener('click', () => this.callbacks.onResume());
-    this.backdrop
-      .querySelector('[data-action="retry-seed"]')
-      ?.addEventListener('click', () => this.callbacks.onRetrySeed());
+    this.bindPauseButtons();
     this.backdrop
       .querySelector('[data-action="next-seed"]')
       ?.addEventListener('click', () => this.callbacks.onNextSeed(this.selectedArchetype));
     this.backdrop
       .querySelector('[data-action="load-seed"]')
       ?.addEventListener('click', () => this.callbacks.onStartSeed(this.readNormalizedSeedInput()));
+  }
+
+  private renderMissionPause(mission: MissionDef): void {
+    if (!this.backdrop) return;
+    const totalStars = getTotalStars();
+    const rec = getMissionRecord(mission.id);
+    const goals = this.callbacks.getMissionGoals?.(mission.id) ?? null;
+    const objectives = mission.objectives
+      .map((spec, i) => {
+        const label = goals?.[i]?.label ?? describeObjectiveSpec(spec);
+        return `<div class="um-goal-line"><span><span class="um-goal-star">${'★'.repeat(i + 1)}</span>${this.escapeHtml(label)}</span></div>`;
+      })
+      .join('');
+
+    this.backdrop.innerHTML = `
+      <div class="um-panel" role="dialog" aria-modal="true" aria-label="Paused">
+        <div class="um-panel-header">
+          <div>
+            <h2 class="um-title um-title-sm">PAUSED</h2>
+            <p class="um-tagline">Mission ${missionCode(mission)} · <strong>${this.escapeHtml(mission.title)}</strong> · ${this.escapeHtml(mission.structure)}</p>
+          </div>
+          <div class="um-total-stars">★ ${totalStars}</div>
+        </div>
+
+        <div class="um-btn-grid">
+          <button type="button" class="um-btn um-btn-primary" data-action="resume">Resume</button>
+          <button type="button" class="um-btn" data-action="retry-seed">Retry Mission (R)</button>
+        </div>
+
+        <button type="button" class="um-btn" data-action="open-contracts">
+          Mission Select &amp; Upgrades
+        </button>
+
+        <div class="um-mission-detail">
+          <div class="um-mission-intel">Intel: ${this.escapeHtml(mission.intel)}</div>
+          ${objectives}
+          <div class="um-mission-sub">Best: ${rec ? `${starText(rec.stars)} · ${rec.bestTime != null ? formatTime(rec.bestTime) : '—'}` : 'not cleared yet'}</div>
+        </div>
+
+        <div class="um-section">
+          <div class="um-section-label">Settings</div>
+          ${this.renderSettingsToggles()}
+        </div>
+
+        ${this.renderInstallControl()}
+      </div>
+    `;
+
+    this.bindSeedAndSettingsHandlers();
+    this.bindPauseButtons();
+  }
+
+  private bindPauseButtons(): void {
+    if (!this.backdrop) return;
+    this.backdrop
+      .querySelector('[data-action="resume"]')
+      ?.addEventListener('click', () => this.callbacks.onResume());
+    this.backdrop
+      .querySelector('[data-action="retry-seed"]')
+      ?.addEventListener('click', () => this.callbacks.onRetrySeed());
     this.backdrop
       .querySelector('[data-action="open-contracts"]')
       ?.addEventListener('click', () => {
@@ -1142,30 +1392,97 @@ export class OverlayController {
       });
   }
 
+  private describeUnlock(u: CampaignUnlock): string {
+    switch (u.kind) {
+      case 'mission': {
+        const m = getMission(u.missionId);
+        return m ? `Unlocked: ${missionCode(m)} ${m.title}` : '';
+      }
+      case 'finale': {
+        const m = getMission(u.missionId);
+        return m ? `Finale unlocked: ${m.title}` : '';
+      }
+      case 'act': {
+        const a = getAct(u.actId);
+        return `Act ${a.index} unlocked: ${a.name}`;
+      }
+      case 'tool':
+        return `New tool: ${upgradeName(u.upgradeId)}`;
+      case 'rank':
+        return `New rank: ${u.rank.name}`;
+      case 'campaign_complete':
+        return 'Campaign complete — Meridian is flat';
+    }
+  }
+
   private renderVictory(stats: VictoryStats): void {
     if (!this.backdrop) return;
     const totalStars = getTotalStars();
     const collapsedPct = Math.max(0, Math.min(100, Math.round(stats.collapsedRatio * 100)));
     const stars = Math.max(1, Math.min(3, Math.round(stats.stars)));
+    const mission = getMission(stats.missionId);
+    const camp = stats.campaign;
 
     const starHtml = [1, 2, 3]
       .map((i) => `<span class="um-victory-star${i <= stars ? ' is-lit' : ''}">★</span>`)
       .join('');
 
+    const goalsHtml = stats.goals
+      .map(
+        (g) => `
+        <div class="um-goal-line${g.completed ? ' is-done' : ''}">
+          <span><span class="um-goal-star">${'★'.repeat(g.goal.star)}</span>${this.escapeHtml(g.goal.label)}</span>
+          <span>${g.completed ? '✓' : '✗'}</span>
+        </div>`
+      )
+      .join('');
+
+    const unlockLines: string[] = [];
+    if (camp) {
+      if (camp.rewardGranted) {
+        const def = UPGRADE_DEFS.find((u) => u.id === camp.rewardGranted);
+        unlockLines.push(`Reward: ${def?.name ?? camp.rewardGranted}${def ? ` — ${def.summary}` : ''}`);
+      }
+      if (camp.rewardNote) unlockLines.push(`Reward: ${camp.rewardNote}`);
+      for (const u of camp.unlocks) {
+        if (u.kind === 'tool' && u.upgradeId === camp.rewardGranted) continue;
+        const line = this.describeUnlock(u);
+        if (line) unlockLines.push(line);
+      }
+      if (camp.finaleGate) {
+        const fm = getMission(camp.finaleGate.missionId);
+        unlockLines.push(
+          `${fm?.title ?? 'Finale'} needs ${camp.finaleGate.need}★ from this act's first five missions (${camp.finaleGate.have}/${camp.finaleGate.need}) — replay for more stars`
+        );
+      }
+    }
+    const unlocksHtml = unlockLines.map((l) => `<div class="um-unlock-line">${this.escapeHtml(l)}</div>`).join('');
+
+    const nextMission = getMission(camp?.nextMissionId);
+    const primaryButton = mission
+      ? nextMission
+        ? `<button type="button" class="um-btn um-btn-primary" data-action="next-mission" data-mission="${nextMission.id}">Next Mission: ${this.escapeHtml(nextMission.title)}</button>`
+        : `<button type="button" class="um-btn um-btn-primary" data-action="choose-archetype">Mission Select</button>`
+      : `<button type="button" class="um-btn um-btn-primary" data-action="next-seed">Next Seed</button>`;
+
     this.backdrop.innerHTML = `
       <div class="um-panel" role="dialog" aria-modal="true" aria-label="Level Clear">
         <div class="um-panel-header">
           <div>
-            <h2 class="um-title um-title-sm">STRUCTURE CLEARED</h2>
+            <h2 class="um-title um-title-sm">${mission ? 'MISSION CLEARED' : 'STRUCTURE CLEARED'}</h2>
             <p class="um-tagline">
-              ${this.escapeHtml(stats.seedCode)}
+              ${mission ? `${missionCode(mission)} · ${this.escapeHtml(mission.title)}` : this.escapeHtml(stats.seedCode)}
               ${stats.isNewBest ? ' · <span class="um-new-best">New Best</span>' : ''}
             </p>
           </div>
-          <div class="um-total-stars">★ ${totalStars}</div>
+          <div class="um-total-stars">★ ${totalStars}${camp ? ` · ${this.escapeHtml(camp.rank.name)}` : ''}</div>
         </div>
 
         <div class="um-stars-row" aria-label="${stars} out of 3 stars">${starHtml}</div>
+
+        <div class="um-section">${goalsHtml}</div>
+
+        ${unlocksHtml}
 
         <div class="um-stats-grid">
           <div class="um-stat">
@@ -1181,37 +1498,31 @@ export class OverlayController {
             <span class="um-stat-val">${Math.round(stats.largestDrop)}</span>
           </div>
           <div class="um-stat">
-            <span class="um-stat-label">% Collapsed</span>
-            <span class="um-stat-val">${collapsedPct}%</span>
+            <span class="um-stat-label">${mission && mission.loadout.c4Charges > 0 ? 'C4 Used · % Collapsed' : '% Collapsed'}</span>
+            <span class="um-stat-val">${mission && mission.loadout.c4Charges > 0 ? `${stats.chargesUsed} · ` : ''}${collapsedPct}%</span>
           </div>
         </div>
 
         <div class="um-btn-grid">
-          ${(() => {
-            const nextContract = getNextRecommendedContract(totalStars);
-            if (nextContract && nextContract.seedCode !== stats.seedCode) {
-              return `<button type="button" class="um-btn um-btn-primary" data-action="next-contract" data-seed="${nextContract.seedCode}">Next: ${this.escapeHtml(nextContract.title)}</button>`;
-            }
-            return `<button type="button" class="um-btn um-btn-primary" data-action="next-seed">Next Seed</button>`;
-          })()}
+          ${primaryButton}
           <button type="button" class="um-btn" data-action="retry-seed">
-            Retry Seed
+            ${mission ? 'Retry Mission' : 'Retry Seed'}
           </button>
           <button type="button" class="um-btn" data-action="keep-demolishing">
             Keep Demolishing
           </button>
           <button type="button" class="um-btn" data-action="choose-archetype">
-            Contracts & Upgrades
+            ${mission ? 'Mission Select' : 'Campaign &amp; Upgrades'}
           </button>
         </div>
       </div>
     `;
 
     this.backdrop
-      .querySelector<HTMLButtonElement>('[data-action="next-contract"]')
+      .querySelector<HTMLButtonElement>('[data-action="next-mission"]')
       ?.addEventListener('click', (e) => {
-        const seed = (e.currentTarget as HTMLButtonElement).dataset.seed;
-        if (seed) this.callbacks.onStartSeed(seed);
+        const id = (e.currentTarget as HTMLButtonElement).dataset.mission;
+        if (id) this.callbacks.onStartMission(id);
       });
     this.backdrop
       .querySelector('[data-action="next-seed"]')
@@ -1222,11 +1533,13 @@ export class OverlayController {
     this.backdrop
       .querySelector('[data-action="keep-demolishing"]')
       ?.addEventListener('click', () => this.callbacks.onResume());
-    this.backdrop
-      .querySelector('[data-action="choose-archetype"]')
-      ?.addEventListener('click', () =>
-        this.showStart(this.currentSeed, this.selectedArchetype, true)
-      );
+    this.backdrop.querySelectorAll('[data-action="choose-archetype"]').forEach((el) =>
+      el.addEventListener('click', () =>
+        this.showStart(this.currentSeed, this.selectedArchetype, true, {
+          tab: mission ? 'contracts' : this.startTab,
+        })
+      )
+    );
   }
 
   private bindSeedAndSettingsHandlers(): void {

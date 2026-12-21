@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test:procgen": "tsx src/procgen/validate.test.ts",
-    "test:c4": "tsx src/player/c4.test.ts"
+    "test:c4": "tsx src/player/c4.test.ts",
+    "test:campaign": "tsx src/campaign/campaign.test.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

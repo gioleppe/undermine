@@ -212,6 +212,9 @@ export class DebrisBody {
   readonly voxels: ClusterVoxelEntry[];
 
   settledTime = 0;
+  /** True once the rigid body was removed from the physics world. */
+  disposed = false;
+  private readonly lastPosition: [number, number, number] = [0, 0, 0];
   countedAsCollapsed = false;
   countedCoresDropped = false;
   shattered = false;
@@ -298,18 +301,25 @@ export class DebrisBody {
   }
 
   syncTransform(): void {
+    if (this.disposed) return;
     const t = this.body.translation();
     const r = this.body.rotation();
+    this.lastPosition[0] = t.x;
+    this.lastPosition[1] = t.y;
+    this.lastPosition[2] = t.z;
     this.mesh.position.set(t.x, t.y, t.z);
     this.mesh.quaternion.set(r.x, r.y, r.z, r.w);
   }
 
   getWorldPosition(): [number, number, number] {
+    // A removed rigid body must never be queried: Rapier traps on stale handles.
+    if (this.disposed) return [this.lastPosition[0], this.lastPosition[1], this.lastPosition[2]];
     const t = this.body.translation();
     return [t.x, t.y, t.z];
   }
 
   getLinearVelocity(): [number, number, number] {
+    if (this.disposed) return [0, 0, 0];
     const v = this.body.linvel();
     return [v.x, v.y, v.z];
   }
@@ -417,6 +427,8 @@ export class DebrisBody {
   }
 
   dispose(world: RapierPhysicsWorld, scene: THREE.Scene): void {
+    if (this.disposed) return;
+    this.disposed = true;
     world.removeBody(this.body);
     scene.remove(this.mesh);
     this.geometry.dispose();
