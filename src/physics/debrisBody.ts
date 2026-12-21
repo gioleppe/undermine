@@ -210,6 +210,8 @@ export class DebrisBody {
   readonly body: RAPIER.RigidBody;
   readonly mesh: THREE.Mesh;
   readonly voxels: ClusterVoxelEntry[];
+  /** Cluster centroid (voxel coordinates) = the rigid body's local origin. */
+  private readonly localCentre: [number, number, number];
 
   settledTime = 0;
   /** True once the rigid body was removed from the physics world. */
@@ -261,6 +263,7 @@ export class DebrisBody {
     this.voxels = voxels;
 
     const [cx, cy, cz] = cluster.centerVoxel;
+    this.localCentre = [cx, cy, cz];
     const worldPos = grid.voxelToWorld(cx, cy, cz);
     this.initialY = worldPos[1];
 
@@ -316,6 +319,48 @@ export class DebrisBody {
     if (this.disposed) return [this.lastPosition[0], this.lastPosition[1], this.lastPosition[2]];
     const t = this.body.translation();
     return [t.x, t.y, t.z];
+  }
+
+  /**
+   * World-space centre of the body's lowest voxels (within ~2 voxels of its lowest point):
+   * where a tumbling chunk actually strikes what it lands on.
+   */
+  getLowestPoint(): [number, number, number] {
+    if (this.disposed || this.voxels.length === 0) return this.getWorldPosition();
+    const t = this.body.translation();
+    const r = this.body.rotation();
+    // Rotation matrix rows from the unit quaternion.
+    const { x: qx, y: qy, z: qz, w: qw } = r;
+    const m00 = 1 - 2 * (qy * qy + qz * qz), m01 = 2 * (qx * qy - qz * qw), m02 = 2 * (qx * qz + qy * qw);
+    const m10 = 2 * (qx * qy + qz * qw), m11 = 1 - 2 * (qx * qx + qz * qz), m12 = 2 * (qy * qz - qx * qw);
+    const m20 = 2 * (qx * qz - qy * qw), m21 = 2 * (qy * qz + qx * qw), m22 = 1 - 2 * (qx * qx + qy * qy);
+    const [cx, cy, cz] = this.localCentre;
+    const n = this.voxels.length;
+    const step = Math.max(1, Math.floor(n / 4000));
+    const ys: number[] = [];
+    let minY = Infinity;
+    for (let i = 0; i < n; i += step) {
+      const v = this.voxels[i];
+      const lx = (v.x - cx) * VOXEL_SIZE;
+      const ly = (v.y - cy) * VOXEL_SIZE;
+      const lz = (v.z - cz) * VOXEL_SIZE;
+      const wy = m10 * lx + m11 * ly + m12 * lz;
+      ys.push(wy);
+      if (wy < minY) minY = wy;
+    }
+    let sx = 0, sy = 0, sz = 0, k = 0;
+    for (let i = 0, j = 0; i < n; i += step, j++) {
+      if (ys[j] > minY + 2 * VOXEL_SIZE) continue;
+      const v = this.voxels[i];
+      const lx = (v.x - cx) * VOXEL_SIZE;
+      const ly = (v.y - cy) * VOXEL_SIZE;
+      const lz = (v.z - cz) * VOXEL_SIZE;
+      sx += m00 * lx + m01 * ly + m02 * lz;
+      sy += ys[j];
+      sz += m20 * lx + m21 * ly + m22 * lz;
+      k++;
+    }
+    return [t.x + sx / k, t.y + sy / k, t.z + sz / k];
   }
 
   getLinearVelocity(): [number, number, number] {

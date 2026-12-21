@@ -16,6 +16,12 @@ import { resolveMissionGoals } from '../campaign/objectives';
 import { applyMissionClear } from '../campaign/campaignStore';
 
 const CHAIN_REACTION_WINDOW_SEC = 3.0;
+/**
+ * Smallest detachment that counts as a "drop" for Chain Reaction (same threshold as the HUD
+ * cascade combo and the solvability simulator's SIM_MIN_DROP_VOXELS): C4 and drill cuts shed
+ * dozens of 1–5 voxel crumbs that must not count as separate collapses.
+ */
+export const CHAIN_MIN_DROP_VOXELS = 20;
 
 export class LevelSession {
   readonly config: LevelConfig;
@@ -266,6 +272,10 @@ export class LevelSession {
       this.largestDrop = event.voxelCount;
     }
 
+    if (event.voxelCount < CHAIN_MIN_DROP_VOXELS) {
+      this.evaluateGoals();
+      return;
+    }
     const now = this.elapsedSeconds;
     this.detachmentTimestamps.push(now);
     while (

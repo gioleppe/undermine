@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   MATERIALS,
+  VOXEL_SIZE,
   VoxelMaterial,
   gameEvents,
   formatSeedCode,
@@ -29,10 +30,11 @@ import {
   resolveMissionGoals,
   type MissionDef,
 } from '../campaign';
-import { loadVoxBinCatalog, VoxelChunkMeshManager, VoxelGrid } from '../voxel';
+import { loadVoxBinCatalog, raycastVoxels, VoxelChunkMeshManager, VoxelGrid } from '../voxel';
 import { DetachmentSystem, RapierPhysicsWorld } from '../physics';
 import { generateLevel, type GeneratedLevel } from '../procgen';
 import {
+  C4_MAX_PLANT_DISTANCE_M,
   C4System,
   DrillActions,
   DrillViewmodel,
@@ -112,6 +114,95 @@ export interface UndermineDebugApi {
   triggerTestDrill: (steps?: number) => { broken: number; detached: number };
   triggerTestBurst: () => { broken: number };
   triggerUndercutCollapse: () => { detachedClusters: number; activeDebris: number };
+  /** QA: the loaded level in voxel space (grid size, load zones, regions, goals, metrics). */
+  getLevelInfo: () => QaLevelInfo | null;
+  /** QA: material id at a voxel (0 = air). */
+  getVoxel: (x: number, y: number, z: number) => number;
+  /**
+   * QA: drills (non-piercing: Armored Steel and Bedrock survive) up to `maxVoxels` voxels of a
+   * sphere / box shape, nearest-to-`from` first, emitting the same `voxel:broken` (cause 'drill')
+   * events as the real drill; the next frame runs the usual detachment pass.
+   */
+  drillShape: (shape: QaDrillShape, maxVoxels?: number) => { broken: number; remaining: number };
+  /**
+   * QA: plants one C4 charge like a player standing in open air next to voxel (x, y, z) and
+   * aiming at it (real `C4System` path: surface anchoring, reach, loadout).
+   */
+  plantC4At: (x: number, y: number, z: number) => QaPlantResult;
+  /** QA: presses DET (arms every planted charge; they fire in sequence from the main loop). */
+  detonateC4: () => number;
+  /** QA: live goal progress and session counters. */
+  getGoals: () => QaGoalState | null;
+  /** QA: active debris bodies and play clock (stall / NaN detection). */
+  getPhysicsInfo: () => QaPhysicsInfo;
+  /** QA: recent detachments (play-clock seconds, voxel count), oldest first. */
+  getDetachLog: () => Array<{ t: number; voxels: number }>;
+}
+
+export interface QaLevelInfo {
+  missionId: string | null;
+  seedCode: string;
+  size: [number, number, number];
+  voxelSize: number;
+  loadZones: Array<[number, number, number]>;
+  regions: Array<{ id: string; kind: string; label: string; min: [number, number, number]; max: [number, number, number] }>;
+  goals: GoalDef[];
+  structuralVoxels: number;
+  coreVoxels: number;
+  c4Charges: number | null;
+}
+
+export interface QaDrillShape {
+  center: [number, number, number];
+  /** Sphere radius (voxels); ignored when `box` is set. */
+  radius?: number;
+  /** Box half extents (voxels). */
+  box?: [number, number, number];
+  /** Skip voxels inside `preserve` regions. */
+  spare?: boolean;
+  /** Voxel-space point the player drills from (nearest voxels go first). Default: the centre. */
+  from?: [number, number, number];
+  /** Lowest layer drilled (default 2, like the solvability simulator). */
+  minY?: number;
+}
+
+export interface QaPlantResult {
+  result: string;
+  /** Anchor voxel and its distance (voxels) from the requested target. */
+  anchor?: [number, number, number];
+  distance?: number;
+}
+
+export interface QaGoalState {
+  elapsedSeconds: number;
+  cleared: boolean;
+  stars: number;
+  collapsedPct: number;
+  coresDropped: number;
+  coreVoxels: number;
+  drilledCount: number;
+  blastedCount: number;
+  chargesUsed: number;
+  burstsUsed: number;
+  largestDrop: number;
+  maxChainCount: number;
+  preserved: Record<string, number>;
+  goals: Array<{ id: string; type: string; star: number; target: number; current: number; completed: boolean }>;
+}
+
+export interface QaPhysicsInfo {
+  /** Largest active debris bodies. */
+  top: Array<{ voxels: number; pos: [number, number, number]; initialY: number; tiltDeg: number }>;
+  playClock: number;
+  bodies: number;
+  telegraphs: number;
+  uncountedVoxels: number;
+  /** Bodies with a non-finite position or velocity. */
+  nanBodies: number;
+  /** Highest body still moving (y in metres, -1 when none). */
+  movingMaxY: number;
+  /** Bodies still moving faster than 0.25 m/s. */
+  moving: number;
 }
 
 declare global {
@@ -180,6 +271,8 @@ export class GameEngine {
   private rmbPressed = false;
   private burstKeyPressed = false;
   private voxelsBrokenThisFrame = false;
+  /** Sum (x, y, z, count) of world positions of the voxels the player broke this frame. */
+  private readonly brokenSum: [number, number, number, number] = [0, 0, 0, 0];
   private burstFlash = 0;
   private recentDropTimes: number[] = [];
   private scanActiveRemaining = 0;
@@ -188,6 +281,10 @@ export class GameEngine {
   private hudUpdateAccum = 0;
   private reconcileAccum = 0;
   private resumingUntil = 0;
+  /** Game seconds simulated while in play (QA clock; keeps running after a clear in sandbox). */
+  private playClock = 0;
+  /** QA: recent detachments (play-clock time, voxels), newest last. */
+  private readonly qaDetachLog: Array<{ t: number; voxels: number }> = [];
 
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -439,6 +536,11 @@ export class GameEngine {
         this.session?.onVoxelBroken(ev.cause, ev.material);
         if (ev.byPlayer) {
           this.voxelsBrokenThisFrame = true;
+          // Where support is being removed this frame (debris tips away from it).
+          this.brokenSum[0] += ev.worldPos[0];
+          this.brokenSum[1] += ev.worldPos[1];
+          this.brokenSum[2] += ev.worldPos[2];
+          this.brokenSum[3]++;
         }
       }),
       gameEvents.on('drill:burst', (ev) => {
@@ -462,6 +564,8 @@ export class GameEngine {
         this.hud.showToast('STRUCTURAL STRESS DETECTED', 'amber');
       }),
       gameEvents.on('physics:detached', (ev) => {
+        this.qaDetachLog.push({ t: this.playClock, voxels: ev.voxelCount });
+        if (this.qaDetachLog.length > 400) this.qaDetachLog.shift();
         const massRatio = Math.min(1, ev.voxelCount / 600);
         this.audio.playCollapseThud(massRatio);
         this.particles.spawnCollapseDust(ev.worldCenter, Math.min(28, 6 + Math.floor(ev.voxelCount / 30)));
@@ -720,6 +824,7 @@ export class GameEngine {
     this.scanCooldownRemaining = 0;
     this.scannedIndices = [];
     this.reconcileAccum = 0;
+    this.qaDetachLog.length = 0;
 
     this.meshManager.rebuildAll(this.currentGrid);
     this.physicsWorld.syncTerrainColliders(this.currentGrid, true);
@@ -1315,8 +1420,14 @@ export class GameEngine {
       // Run connectivity & stress check once per frame when player broke voxels
       if (this.voxelsBrokenThisFrame) {
         this.voxelsBrokenThisFrame = false;
-        this.detachment.onVoxelsChanged(this.currentGrid);
+        const n = Math.max(1, this.brokenSum[3]);
+        this.detachment.onVoxelsChanged(this.currentGrid, [
+          this.brokenSum[0] / n,
+          this.brokenSum[1] / n,
+          this.brokenSum[2] / n,
+        ]);
       }
+      this.brokenSum.fill(0);
       if (this.pendingBlastImpulse) {
         this.detachment.applyRadialImpulse(
           this.pendingBlastImpulse.pos,
@@ -1328,6 +1439,7 @@ export class GameEngine {
 
       // 3. Step structural detachment & Rapier3D physics
       if (isPlaying) {
+        this.playClock += dt;
         const physResult = this.detachment.update(dt, this.currentGrid);
         if (physResult.newlyCollapsedVoxels > 0 || physResult.newlyDroppedCores > 0) {
           this.session?.onCollapseProgress(
@@ -1522,7 +1634,219 @@ export class GameEngine {
           activeDebris: this.detachment.getActiveBodies().length,
         };
       },
+      getLevelInfo: () => {
+        const level = this.currentLevel;
+        if (!level) return null;
+        const g = level.grid;
+        return {
+          missionId: this.getCurrentMissionId(),
+          seedCode: level.config.seedCode,
+          size: [g.width, g.height, g.depth],
+          voxelSize: VOXEL_SIZE,
+          loadZones: level.loadZones.map((z) => [z[0], z[1], z[2]] as [number, number, number]),
+          regions: (level.config.regions ?? []).map((r) => ({
+            id: r.id,
+            kind: r.kind,
+            label: r.label,
+            min: [r.min[0], r.min[1], r.min[2]] as [number, number, number],
+            max: [r.max[0], r.max[1], r.max[2]] as [number, number, number],
+          })),
+          goals: level.config.goals.map((goal) => ({ ...goal })),
+          structuralVoxels: level.metrics.structuralVoxels,
+          coreVoxels: level.metrics.coreVoxels,
+          c4Charges: level.config.loadout?.c4Charges ?? null,
+        };
+      },
+      getVoxel: (x, y, z) => this.currentGrid?.get(x, y, z) ?? 0,
+      drillShape: (shape, maxVoxels = Infinity) => this.qaDrillShape(shape, maxVoxels),
+      plantC4At: (x, y, z) => this.qaPlantC4At(x, y, z),
+      detonateC4: () => {
+        const state = this.c4System.getState();
+        if (state.sequenceActive || state.plantedCount === 0) return 0;
+        return this.c4System.detonateAll();
+      },
+      getGoals: () => {
+        const session = this.session;
+        if (!session) return null;
+        const preserved: Record<string, number> = {};
+        for (const goal of session.config.goals) {
+          if (goal.type === 'preserve' && goal.regionId) preserved[goal.regionId] = session.getPreservedPercent(goal.regionId);
+        }
+        return {
+          elapsedSeconds: session.elapsedSeconds,
+          cleared: session.cleared,
+          stars: session.starsEarned,
+          collapsedPct: session.collapsedRatio * 100,
+          coresDropped: session.coresDropped,
+          coreVoxels: session.totalCoreVoxels,
+          drilledCount: session.drilledCount,
+          blastedCount: session.blastedCount,
+          chargesUsed: session.chargesUsed,
+          burstsUsed: session.burstsUsed,
+          largestDrop: session.largestDrop,
+          maxChainCount: session.maxChainCount,
+          preserved,
+          goals: session.getGoalProgress().map((gp) => ({
+            id: gp.goal.id,
+            type: gp.goal.type,
+            star: gp.goal.star,
+            target: gp.goal.target,
+            current: gp.current,
+            completed: gp.completed,
+          })),
+        };
+      },
+      getDetachLog: () => this.qaDetachLog.map((e) => ({ ...e })),
+      getPhysicsInfo: () => {
+        const bodies = this.detachment.getActiveBodies();
+        let nanBodies = 0;
+        let moving = 0;
+        let movingMaxY = -1;
+        for (const b of bodies) {
+          if (b.disposed) continue;
+          const p = b.getWorldPosition();
+          const v = b.getLinearVelocity();
+          if (![...p, ...v].every(Number.isFinite)) {
+            nanBodies++;
+            continue;
+          }
+          if (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 0.0625) {
+            moving++;
+            movingMaxY = Math.max(movingMaxY, p[1]);
+          }
+        }
+        const top = bodies
+          .filter((b) => !b.disposed)
+          .slice()
+          .sort((a, b) => b.voxelCount - a.voxelCount)
+          .slice(0, 4)
+          .map((b) => {
+            const r = b.body.rotation();
+            return {
+              voxels: b.voxelCount,
+              pos: b.getWorldPosition().map((v) => +v.toFixed(2)) as [number, number, number],
+              initialY: +b.initialY.toFixed(2),
+              /** Tilt of the body's up axis from vertical (degrees). */
+              tiltDeg: +((Math.acos(Math.max(-1, Math.min(1, 1 - 2 * (r.x * r.x + r.z * r.z)))) * 180) / Math.PI).toFixed(1),
+            };
+          });
+        return {
+          top,
+          playClock: this.playClock,
+          bodies: bodies.length,
+          telegraphs: this.detachment.getActiveTelegraphs().length,
+          uncountedVoxels: this.detachment.getUncountedActiveTotals().voxels,
+          nanBodies,
+          movingMaxY,
+          moving,
+        };
+      },
     };
+  }
+
+  /** QA drill (see `UndermineDebugApi.drillShape`). */
+  private qaDrillShape(shape: QaDrillShape, maxVoxels: number): { broken: number; remaining: number } {
+    const grid = this.currentGrid;
+    if (!grid) return { broken: 0, remaining: 0 };
+    const [cx, cy, cz] = shape.center;
+    const ext: [number, number, number] = shape.box ?? [shape.radius ?? 0, shape.radius ?? 0, shape.radius ?? 0];
+    const r2 = (shape.radius ?? 0) * (shape.radius ?? 0);
+    const preserve = shape.spare ? (this.currentLevel?.config.regions ?? []).filter((r) => r.kind === 'preserve') : [];
+    const from = shape.from ?? shape.center;
+    const cand: Array<{ x: number; y: number; z: number; d: number }> = [];
+    const y0 = Math.max(shape.minY ?? 2, Math.floor(cy - ext[1]));
+    for (let y = y0; y <= Math.min(grid.height - 1, Math.ceil(cy + ext[1])); y++) {
+      for (let z = Math.max(0, Math.floor(cz - ext[2])); z <= Math.min(grid.depth - 1, Math.ceil(cz + ext[2])); z++) {
+        for (let x = Math.max(0, Math.floor(cx - ext[0])); x <= Math.min(grid.width - 1, Math.ceil(cx + ext[0])); x++) {
+          if (!shape.box) {
+            const dx = x - cx;
+            const dy = y - cy;
+            const dz = z - cz;
+            if (dx * dx + dy * dy + dz * dz > r2) continue;
+          }
+          const m = grid.get(x, y, z);
+          if (m === VoxelMaterial.Air || m === VoxelMaterial.Bedrock || m === VoxelMaterial.ArmoredSteel) continue;
+          if (
+            preserve.some(
+              (r) => x >= r.min[0] && x <= r.max[0] && y >= r.min[1] && y <= r.max[1] && z >= r.min[2] && z <= r.max[2]
+            )
+          ) {
+            continue;
+          }
+          const fx = x - from[0];
+          const fy = y - from[1];
+          const fz = z - from[2];
+          cand.push({ x, y, z, d: fx * fx + fy * fy + fz * fz });
+        }
+      }
+    }
+    cand.sort((a, b) => a.d - b.d);
+    const n = Math.min(cand.length, maxVoxels);
+    let broken = 0;
+    for (let i = 0; i < n; i++) {
+      const { x, y, z } = cand[i];
+      const res = grid.damage(x, y, z, 255);
+      if (!res.broken) continue;
+      broken++;
+      gameEvents.emit('voxel:broken', {
+        x,
+        y,
+        z,
+        material: res.material,
+        worldPos: grid.voxelToWorld(x, y, z),
+        byPlayer: true,
+        cause: 'drill',
+      });
+    }
+    return { broken, remaining: cand.length - n };
+  }
+
+  /** QA C4 placement (see `UndermineDebugApi.plantC4At`). */
+  private qaPlantC4At(tx: number, ty: number, tz: number): QaPlantResult {
+    const grid = this.currentGrid;
+    if (!grid) return { result: 'no_target' };
+    const target = grid.voxelToWorld(tx, ty, tz);
+    let best: { origin: [number, number, number]; anchor: [number, number, number]; d: number } | null = null;
+    // A player stands in open air beside the target (8 horizontal approaches, plus from above /
+    // below for decks) and aims straight at it. Pick the approach whose hit is nearest the target.
+    const dirs: Array<[number, number, number]> = [];
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      dirs.push([Math.cos(a), 0, Math.sin(a)]);
+    }
+    dirs.push([0, 1, 0], [0, -1, 0]);
+    const reachVox = Math.floor(C4_MAX_PLANT_DISTANCE_M / VOXEL_SIZE) - 2;
+    for (const [dx, dy, dz] of dirs) {
+      // March outward until 4 consecutive air voxels (standing room), then step back 6 voxels.
+      let airRun = 0;
+      let out = -1;
+      for (let t = 1; t < reachVox; t++) {
+        const x = Math.round(tx + dx * t);
+        const y = Math.round(ty + dy * t);
+        const z = Math.round(tz + dz * t);
+        if (y < 0) break;
+        const inside = x >= 0 && z >= 0 && x < grid.width && z < grid.depth && y < grid.height;
+        const air = !inside || grid.get(x, y, z) === VoxelMaterial.Air;
+        airRun = air ? airRun + 1 : 0;
+        if (airRun >= 4) {
+          out = Math.min(reachVox - 1, t + 6);
+          break;
+        }
+      }
+      if (out < 0) continue;
+      const origin = grid.voxelToWorld(tx + dx * out, ty + dy * out, tz + dz * out);
+      const hit = raycastVoxels(grid, origin, [-dx, -dy, -dz], C4_MAX_PLANT_DISTANCE_M);
+      if (!hit || hit.material === VoxelMaterial.Bedrock) continue;
+      const d = Math.hypot(hit.x - tx, hit.y - ty, hit.z - tz);
+      if (!best || d < best.d) best = { origin, anchor: [hit.x, hit.y, hit.z], d };
+    }
+    if (!best) return { result: 'no_target' };
+    const result = this.c4System.plantFromRay(best.origin, [
+      target[0] - best.origin[0],
+      target[1] - best.origin[1],
+      target[2] - best.origin[2],
+    ]);
+    return { result, anchor: best.anchor, distance: best.d };
   }
 
   dispose(): void {

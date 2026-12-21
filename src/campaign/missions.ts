@@ -159,7 +159,7 @@ export const MISSIONS: readonly MissionDef[] = [
     objectives: [
       { type: 'collapse_percent', pct: 60 },
       { type: 'surgical_drill', ratio: 0.037 },
-      { type: 'chain_reaction', count: 2 },
+      { type: 'mega_drop', ratio: 0.75 },
     ],
   }),
   m({
@@ -222,13 +222,13 @@ export const MISSIONS: readonly MissionDef[] = [
     structure: 'Temple Pavilion',
     briefing:
       'The old quarry temple: heavy pediment, a ring of columns. Bring it down and the ridge is ours.',
-    intel: 'Weaken every column, then cut the last ones close together — the roof will chain through the rest.',
+    intel: 'Weaken every column, then cut the last ones close together — pediment and roof come down in one piece.',
     blueprint: { archetype: 'PAVILION', variant: 'temple', armor: 'none', seedNum: 6420 },
     loadout: { c4Charges: 0 },
     objectives: [
       { type: 'collapse_percent', pct: 70 },
       { type: 'surgical_drill', ratio: 0.056 },
-      { type: 'chain_reaction', count: 3 },
+      { type: 'mega_drop', ratio: 0.75 },
     ],
     reward: 'structuralScanner',
   }),
@@ -248,7 +248,7 @@ export const MISSIONS: readonly MissionDef[] = [
     objectives: [
       { type: 'collapse_percent', pct: 60 },
       { type: 'surgical_drill', ratio: 0.022 },
-      { type: 'chain_reaction', count: 2 },
+      { type: 'mega_drop', ratio: 0.77 },
     ],
   }),
   m({
@@ -627,12 +627,12 @@ export const MISSIONS: readonly MissionDef[] = [
     structure: 'Tower on Podium',
     briefing:
       'Tower on a retail podium, its armored corner columns running straight down through the shops. Bring the whole stack down and keep the drill work light.',
-    intel: 'Ignore the slender shop columns: the tower stands on its own four corners and its core. Breach those in one sequence.',
-    blueprint: { archetype: 'HIGHRISE', variant: 'podium', armor: 'heavy', seedNum: 2355 },
+    intel: 'Ignore the slender shop columns: the tower stands on its own four corners and its core. Breach them in one sequence — pick well and one charge can stay in the bag.',
+    blueprint: { archetype: 'HIGHRISE', variant: 'podium', armor: 'heavy', seedNum: 2363 },
     loadout: { c4Charges: 5 },
     objectives: [
       { type: 'collapse_percent', pct: 65 },
-      { type: 'chain_reaction', count: 3 },
+      { type: 'charge_limit', max: 4 },
       { type: 'surgical_drill', ratio: 0.009 },
     ],
   }),
@@ -645,7 +645,7 @@ export const MISSIONS: readonly MissionDef[] = [
     briefing:
       'The big one: a hyperboloid shell on an armored leg ring. Bring it down and there is nothing left on this site.',
     intel: 'The shell is thin and the legs are everything — breach enough of the ring and the shell folds in on itself.',
-    blueprint: { archetype: 'COOLER', variant: 'hyperboloid', armor: 'heavy', seedNum: 1813 },
+    blueprint: { archetype: 'COOLER', variant: 'hyperboloid', armor: 'heavy', seedNum: 1812 },
     loadout: { c4Charges: 5 },
     objectives: [
       { type: 'collapse_percent', pct: 70 },

@@ -195,18 +195,18 @@ Tools: drill + burst. No steel anywhere.
 | # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
 |---|---|---|---|---|---|---|---|
 | 1 | First Cut | ARCH single – | – | Drop the keystone | Surgical | Par time | |
-| 2 | Twin Spans | ARCH paired – | – | Collapse 60% | Surgical | Chain ×2 | |
+| 2 | Twin Spans | ARCH paired – | – | Collapse 60% | Surgical | Mega-drop | |
 | 3 | The Colonnade | PAVILION colonnade – | – | Collapse 65% | Surgical | Mega-drop | **Carbide Bit** |
 | 4 | High Water | WATERTOWER fourleg – | – | Drop the tank cores | Preserve the Pump House (85%) | Surgical | |
 | 5 | Stacked Deck | ARCH stacked – | – | Collapse 70% | No burst | Par time | |
-| 6 | **Quarry Temple** (finale) | PAVILION temple – | – | Collapse 70% | Surgical | Chain ×3 | **Load Scanner** |
+| 6 | **Quarry Temple** (finale) | PAVILION temple – | – | Collapse 70% | Surgical | Mega-drop | **Load Scanner** |
 
 ### Act II — The Old Waterworks · *"Tall things fall."*
 Rebar appears; the scanner finds the soft seams.
 
 | # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
 |---|---|---|---|---|---|---|---|
-| 1 | Soft Seams | BRIDGE aqueduct – | – | Collapse 60% | Surgical (tight) | Chain ×2 | |
+| 1 | Soft Seams | BRIDGE aqueduct – | – | Collapse 60% | Surgical (tight) | Mega-drop | |
 | 2 | The Old Stack | CHIMNEY stack – | – | Drop the cap cores | Preserve the Workshop (85%) | Mega-drop | |
 | 3 | Bell Tower | TOWER campanile – | – | Drop the cores | Surgical | Par time | **Seismic Charge** |
 | 4 | The Mushroom | WATERTOWER stem – | – | Collapse 65% | No burst | Mega-drop | |
@@ -244,7 +244,7 @@ C4 arrives. Light armor can still be bypassed; heavy armor cannot.
 | 2 | Arch Dam | DAM arch heavy | 4 | Collapse 60% | ≤ 3 charges | Mega-drop | |
 | 3 | Twin Coolers | COOLER twin heavy | 4 | Drop Tower A's cores | Preserve Tower B (90%) | ≤ 3 charges | |
 | 4 | Containment | VAULT reactor heavy | 4 | Drop the core vessel | ≤ 3 charges | Par time | |
-| 5 | Podium Tower | HIGHRISE podium heavy | 5 | Collapse 65% | Chain ×3 | Surgical | |
+| 5 | Podium Tower | HIGHRISE podium heavy | 5 | Collapse 65% | ≤ 4 charges | Surgical | |
 | 6 | **The Hyperboloid** (finale) | COOLER hyperboloid heavy | 5 | Collapse 70% | ≤ 3 charges | Mega-drop | Master Demolitionist rank |
 
 ### Progression rules

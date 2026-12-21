@@ -269,6 +269,17 @@ export function proveMission(mission: MissionDef, level: GeneratedLevel, opts: P
   // 3. Heavy armor must need C4.
   if (bp.armor === 'heavy') {
     check('heavy armor NOT attainable drill-only', !drillOnly.primaryOk, describe(drillOnly));
+    // Drilling *less* can be worse for the structure than drilling everything: a single low
+    // slot leaves all the mass above it on the steel. No targeted drill plan may clear either.
+    const targeted = (['band', 'bore4', 'bore6', 'cut5', 'cut8', 'cut12'] as DrillKind[]).map((kind) =>
+      runPlan(mission, level, { kind, charges: [] })
+    );
+    const worst = targeted.slice().sort((a, b) => b.gamePct - a.gamePct)[0];
+    check(
+      'heavy armor NOT attainable with targeted drill cuts',
+      targeted.every((o) => !o.primaryOk),
+      describe(worst)
+    );
   }
 
   // 4. Candidate plans (≤ issued charges).

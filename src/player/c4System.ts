@@ -244,24 +244,37 @@ export class C4System {
   }
 
   plant(): C4PlantResult {
+    this.camera.getWorldPosition(this.tmpOrigin);
+    this.camera.getWorldDirection(this.tmpDir);
+    return this.plantFromRay(
+      [this.tmpOrigin.x, this.tmpOrigin.y, this.tmpOrigin.z],
+      [this.tmpDir.x, this.tmpDir.y, this.tmpDir.z]
+    );
+  }
+
+  /**
+   * Plants a charge on the first destructible voxel along a world-space ray (within reach).
+   * `plant()` aims it from the camera; the debug API aims it from a scripted player position.
+   */
+  plantFromRay(origin: [number, number, number], dir: [number, number, number]): C4PlantResult {
     const upgrades = getActiveUpgrades();
     const fixed = resolveFixedCharges(this.loadout, upgrades);
     if (fixed === null ? !upgrades.c4Charges : fixed <= 0) return 'disabled';
     if (!this.grid) return 'no_target';
     if (this.isSequenceActive()) return 'sequence_running';
-
     this.syncUnlockState();
     if (this.getAvailable(upgrades) <= 0) return 'empty';
+    return this.plantAlongRay(origin, dir, upgrades, fixed);
+  }
 
-    this.camera.getWorldPosition(this.tmpOrigin);
-    this.camera.getWorldDirection(this.tmpDir);
-
-    const hit = raycastVoxels(
-      this.grid,
-      [this.tmpOrigin.x, this.tmpOrigin.y, this.tmpOrigin.z],
-      [this.tmpDir.x, this.tmpDir.y, this.tmpDir.z],
-      C4_MAX_PLANT_DISTANCE_M
-    );
+  private plantAlongRay(
+    origin: [number, number, number],
+    dir: [number, number, number],
+    upgrades: ActiveUpgrades,
+    fixed: number | null
+  ): C4PlantResult {
+    if (!this.grid) return 'no_target';
+    const hit = raycastVoxels(this.grid, origin, dir, C4_MAX_PLANT_DISTANCE_M);
 
     if (!hit) return 'no_target';
 

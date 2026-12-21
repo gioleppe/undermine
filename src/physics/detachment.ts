@@ -51,6 +51,41 @@ const COLLAPSE_DROP_DELTA_M = 0.65;
 const COLLAPSE_SETTLE_SECONDS = 0.45;
 const SETTLED_SPEED_SQ = 0.25 * 0.25;
 const MAX_DEBRIS_AGE_SECONDS = 60;
+/** Clusters at least this big tip over toward the side that lost its support (see `toppleVelocity`). */
+const TOPPLE_MIN_VOXELS = 60;
+/** Horizontal offset (m) between the release point and the centre of mass below which a cluster drops straight. */
+const TOPPLE_MIN_OFFSET_M = 0.3;
+const TOPPLE_MIN_RAD_S = 0.25;
+const TOPPLE_MAX_RAD_S = 0.9;
+
+/**
+ * Initial motion of a freshly detached cluster that was released at `release` (where its last
+ * support was cut / failed). A structure leaning on one side pivots about that support: its
+ * centre of mass swings away from the release point, so it falls toward the side that was cut
+ * first (notch-and-fell). Returns null for small or centred clusters (they drop straight).
+ */
+export function toppleVelocity(
+  com: [number, number, number],
+  release: [number, number, number],
+  voxelCount: number
+): { linear: [number, number, number]; angular: [number, number, number] } | null {
+  if (voxelCount < TOPPLE_MIN_VOXELS) return null;
+  const rx = com[0] - release[0];
+  const ry = com[1] - release[1];
+  const rz = com[2] - release[2];
+  const dist = Math.hypot(rx, rz);
+  if (dist < TOPPLE_MIN_OFFSET_M || ry <= 0) return null;
+  const dx = rx / dist;
+  const dz = rz / dist;
+  // Leaning further out over the pivot (relative to the height of the mass) tips faster.
+  const w = Math.min(TOPPLE_MAX_RAD_S, Math.max(TOPPLE_MIN_RAD_S, 0.2 + (0.9 * dist) / Math.max(0.5, ry)));
+  // Rotation about the horizontal axis up × dir: the top moves toward +dir.
+  const ax = dz * w;
+  const az = -dx * w;
+  // Centre-of-mass velocity of a rigid rotation about the release point: ω × r.
+  const linear: [number, number, number] = [-az * ry, az * rx - ax * rz, ax * ry];
+  return { linear, angular: [ax, 0, az] };
+}
 
 export class DetachmentSystem {
   readonly physicsWorld: RapierPhysicsWorld;
@@ -128,9 +163,9 @@ export class DetachmentSystem {
    * Immediately detaches disconnected clusters and queues stress telegraphs
    * for any newly over-stressed structural necks.
    */
-  onVoxelsChanged(grid: VoxelGrid): DetachedClusterData[] {
+  onVoxelsChanged(grid: VoxelGrid, releasePoint?: [number, number, number]): DetachedClusterData[] {
     this.physicsWorld.markTerrainDirty();
-    const detached = this.checkAndDetach(grid);
+    const detached = this.checkAndDetach(grid, releasePoint);
     this.queueStressTelegraphs(grid);
     return detached;
   }
@@ -138,8 +173,9 @@ export class DetachmentSystem {
   /**
    * Runs connectivity flood-fill, removes disconnected clusters from the grid,
    * spawns dynamic DebrisBodies, and emits `physics:detached`.
+   * `releasePoint` (world space): where support was just removed; big clusters tip away from it.
    */
-  checkAndDetach(grid: VoxelGrid): DetachedClusterData[] {
+  checkAndDetach(grid: VoxelGrid, releasePoint?: [number, number, number]): DetachedClusterData[] {
     const result = findConnectivity(grid);
     if (result.detachedClusters.length === 0) {
       return [];
@@ -181,11 +217,14 @@ export class DetachmentSystem {
           speed: 3.0,
         });
       } else {
-        const body = this.spawnDebrisBody(cluster, grid, clusterId, 0, [
-          (Math.random() - 0.5) * 0.25,
-          -0.35,
-          (Math.random() - 0.5) * 0.25,
-        ]);
+        const topple = releasePoint ? toppleVelocity(worldCenter, releasePoint, cluster.voxelCount) : null;
+        const body = topple
+          ? this.spawnDebrisBody(cluster, grid, clusterId, 0, topple.linear, topple.angular)
+          : this.spawnDebrisBody(cluster, grid, clusterId, 0, [
+              (Math.random() - 0.5) * 0.25,
+              -0.35,
+              (Math.random() - 0.5) * 0.25,
+            ]);
         if (!body) {
           this.pendingCollapsedVoxels += cluster.voxelCount;
           this.pendingDroppedCores += cluster.coreVoxelCount;
@@ -313,6 +352,7 @@ export class DetachmentSystem {
 
     // 1. Advance active stress telegraphs and fracture expired necks.
     let fracturedAny = false;
+    const neckSum: [number, number, number, number] = [0, 0, 0, 0];
     for (let i = this.telegraphs.length - 1; i >= 0; i--) {
       const tel = this.telegraphs[i];
       tel.remaining -= dt;
@@ -329,6 +369,10 @@ export class DetachmentSystem {
           const [vx, vy, vz] = grid.coordsFromIndex(idx);
           grid.set(vx, vy, vz, VoxelMaterial.Air);
           fracturedAny = true;
+          neckSum[0] += vx;
+          neckSum[1] += vy;
+          neckSum[2] += vz;
+          neckSum[3]++;
           gameEvents.emit('voxel:broken', {
             x: vx,
             y: vy,
@@ -343,7 +387,8 @@ export class DetachmentSystem {
     }
 
     if (fracturedAny) {
-      this.onVoxelsChanged(grid);
+      const n = Math.max(1, neckSum[3]);
+      this.onVoxelsChanged(grid, grid.voxelToWorld(neckSum[0] / n, neckSum[1] / n, neckSum[2] / n));
     }
 
     // 2. Sync terrain colliders if dirty, then step physics.
@@ -383,6 +428,7 @@ export class DetachmentSystem {
     const toShatter: Array<{ debris: DebrisBody; impactForce: number }> = [];
     let terrainCrushedAny = false;
     let terrainCrushesThisFrame = 0;
+    const crushSum: [number, number, number, number] = [0, 0, 0, 0];
 
     for (let i = this.bodies.length - 1; i >= 0; i--) {
       const debris = this.bodies[i];
@@ -454,11 +500,18 @@ export class DetachmentSystem {
         const crushRadius = Math.min(0.95, 0.38 + Math.cbrt(debris.voxelCount) * 0.08);
         const crushDamage = Math.min(180, 45 + debris.massKg * 1.6);
         // Non-piercing carve: Armored Steel is immune to debris crush (only C4 breaches it).
-        const hits = grid.carveSphere(wx, Math.max(0.25, wy - crushRadius * 0.45), wz, crushRadius, crushDamage);
+        // Crush where the chunk strikes (its lowest point), not under its centre of mass:
+        // a toppling tower lands on whatever its leading edge hits.
+        const [lx, ly, lz] = debris.getLowestPoint();
+        const hits = grid.carveSphere(lx, Math.max(0.25, ly - crushRadius * 0.3), lz, crushRadius, crushDamage);
         for (let h = 0; h < hits.length; h++) {
           const hit = hits[h];
           if (hit.broken) {
             terrainCrushedAny = true;
+            crushSum[0] += hit.worldPos[0];
+            crushSum[1] += hit.worldPos[1];
+            crushSum[2] += hit.worldPos[2];
+            crushSum[3]++;
             gameEvents.emit('voxel:broken', {
               x: hit.x,
               y: hit.y,
@@ -514,7 +567,8 @@ export class DetachmentSystem {
     }
 
     if (terrainCrushedAny) {
-      this.onVoxelsChanged(grid);
+      const n = Math.max(1, crushSum[3]);
+      this.onVoxelsChanged(grid, [crushSum[0] / n, crushSum[1] / n, crushSum[2] / n]);
     }
 
     // 5. Process impact shatters outside main iteration (throttled per frame for mobile stability).
