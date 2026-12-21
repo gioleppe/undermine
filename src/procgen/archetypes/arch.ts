@@ -1,39 +1,29 @@
 import {
-  MAX_GRID_X,
-  MAX_GRID_Y,
-  MAX_GRID_Z,
-  VOXEL_SIZE,
+  ARCHETYPE_VARIANTS,
   VoxelMaterial,
+  type ArchetypeBuildOptions,
   type SeededRng,
   type VoxBinModuleData,
 } from '../../core';
-import { VoxelGrid } from '../../voxel/voxelGrid';
+import type { VoxelGrid } from '../../voxel/voxelGrid';
 
-import type { ArchetypeBuildResult } from './common';
+import {
+  clampGridSize,
+  createGroundedGrid,
+  frontSpawn,
+  pickArmor,
+  pickVariant,
+  stampIfAvailable,
+  type ArchetypeBuildResult,
+} from './common';
 export type { ArchetypeBuildResult } from './common';
-
-function clampGridSize(x: number, y: number, z: number): [number, number, number] {
-  return [
-    Math.min(MAX_GRID_X, Math.max(24, Math.round(x))),
-    Math.min(MAX_GRID_Y, Math.max(24, Math.round(y))),
-    Math.min(MAX_GRID_Z, Math.max(24, Math.round(z))),
-  ];
-}
-
-function stampIfAvailable(
-  grid: VoxelGrid,
-  modules: Record<string, VoxBinModuleData>,
-  name: string,
-  ox: number,
-  oy: number,
-  oz: number,
-  opts?: { rotationY?: 0 | 1 | 2 | 3; materialOverride?: VoxelMaterial; replaceAirOnly?: boolean }
-): boolean {
-  const mod = modules[name];
-  if (!mod) return false;
-  grid.stampModule(mod, Math.round(ox), Math.round(oy), Math.round(oz), opts);
-  return true;
-}
+import {
+  HEAVY_REACH_Y,
+  massAbove,
+  steelSpineSide,
+  addSteelSpine,
+  structureTargetRegion,
+} from './armor';
 
 function applyStrataAndWeathering(
   grid: VoxelGrid,
@@ -79,15 +69,27 @@ function applyStrataAndWeathering(
   }
 }
 
+/**
+ * ARCH — keystones and piers.
+ * - single:  one arch on two piers.
+ * - paired:  two arches sharing a central pier.
+ * - stacked: a second, narrower arch tier on top.
+ *
+ * Armor: light = Armored Steel collars on the pier seats (drill around them);
+ * heavy = two steel spines per pier running from the bedrock into the crown beam,
+ * the outer buttresses are dropped (they would be an unarmored load path).
+ */
 export function buildArchArchetype(
   rng: SeededRng,
-  modules: Record<string, VoxBinModuleData>
+  modules: Record<string, VoxBinModuleData>,
+  options?: ArchetypeBuildOptions
 ): ArchetypeBuildResult {
-  const layout = rng.pick(['single', 'paired', 'stacked'] as const);
+  const layout = pickVariant(rng, ARCHETYPE_VARIANTS.ARCH, options);
+  const armor = pickArmor(rng, options, 0.4);
+  const heavy = armor === 'heavy';
   const roofStyle = rng.pick(['flat', 'stepped', 'pyramid'] as const);
   const useFluted = rng.chance(0.5);
-  const useButtress = rng.chance(0.75);
-  const armoredTrim = (layout === 'stacked' || layout === 'paired') && rng.chance(0.35);
+  const useButtress = rng.chance(0.75) && !heavy;
   const mainMat = rng.chance(0.65) ? VoxelMaterial.Concrete : VoxelMaterial.Stone;
   const trimMat = mainMat === VoxelMaterial.Concrete ? VoxelMaterial.Stone : VoxelMaterial.Concrete;
   const pillarName = useFluted ? 'pillar_fluted' : 'pillar_square';
@@ -97,7 +99,8 @@ export function buildArchArchetype(
   const bayWidth = rng.int(24, 30); // outer-to-outer roughly 28..34
   const pierW = 10;
   const pierD = rng.pick([10, 12] as const);
-  const lowerPierTopY = rng.int(16, 22); // arch sits overlapping from lowerPierTopY - 3
+  // Heavy arches sit high so the crown is well above the drill reach band.
+  const lowerPierTopY = heavy ? rng.int(20, 22) : rng.int(16, 22);
 
   const spansX = layout === 'paired' ? 2 : 1;
   const totalArchW = spansX === 2 ? bayWidth * 2 - pierW + 10 : bayWidth + 4;
@@ -109,9 +112,7 @@ export function buildArchArchetype(
     pierD + padZ * 2 + 6
   );
 
-  const grid = new VoxelGrid(width, height, depth);
-  // Indestructible bedrock foundation plinth
-  grid.fillBox(0, 0, 0, width - 1, 1, depth - 1, VoxelMaterial.Bedrock);
+  const grid = createGroundedGrid(width, height, depth);
 
   const baseZ = Math.floor((depth - pierD) / 2);
   const startX = Math.floor((width - totalArchW) / 2);
@@ -138,7 +139,9 @@ export function buildArchArchetype(
     grid.fillBox(px + 1, 2, baseZ + 1, px + pierW - 2, lowerPierTopY, baseZ + pierD - 2, mainMat);
     // Cap collar at arch seating
     grid.fillBox(px, lowerPierTopY - 2, baseZ, px + pierW - 1, lowerPierTopY, baseZ + pierD - 1, trimMat);
-    loadZones.push([px + Math.floor(pierW / 2), Math.min(6, lowerPierTopY - 1), baseZ + Math.floor(pierD / 2)]);
+    if (!heavy) {
+      loadZones.push([px + Math.floor(pierW / 2), Math.min(6, lowerPierTopY - 1), baseZ + Math.floor(pierD / 2)]);
+    }
   }
 
   // Optional outer buttresses
@@ -242,27 +245,12 @@ export function buildArchArchetype(
   const strataY = rng.int(5, 8);
   applyStrataAndWeathering(grid, rng, mainMat, strataY, rng.int(2, 3));
 
-  // Optional subtle rebar/steel reinforcement in central pier for paired arches
+  // Optional subtle rebar reinforcement in central pier for paired arches
   if (spansX === 2 && rng.chance(0.5)) {
     const cx = pierXs[1] + 4;
     const cz = baseZ + 4;
     for (let y = 3; y < lowerPierTopY - 1; y++) {
       grid.set(cx, y, cz, VoxelMaterial.Rebar);
-    }
-  }
-
-  // Optional ArmoredSteel collar rings on upper pier seats for high-seed variants
-  if (armoredTrim) {
-    for (const px of pierXs) {
-      grid.fillBox(
-        px,
-        lowerPierTopY - 1,
-        baseZ,
-        px + pierW - 1,
-        lowerPierTopY,
-        baseZ + pierD - 1,
-        VoxelMaterial.ArmoredSteel
-      );
     }
   }
 
@@ -295,13 +283,46 @@ export function buildArchArchetype(
     }
   }
 
+  if (armor !== 'none') {
+    // Armored Steel collar rings on the pier seats (light and heavy).
+    for (const px of pierXs) {
+      grid.fillBox(px, lowerPierTopY - 1, baseZ, px + pierW - 1, lowerPierTopY, baseZ + pierD - 1, VoxelMaterial.ArmoredSteel);
+    }
+  }
+
+  if (heavy) {
+    // Two spines per pier (front / back), bedrock to crown beam. Sized so the steel
+    // alone carries everything above the drill reach band.
+    const spineCount = pierXs.length * 2;
+    const side = steelSpineSide(massAbove(grid, HEAVY_REACH_Y + 1), spineCount, 1.45, 2, 3);
+    const spineTop = Math.min(height - 3, crownY + 2);
+    const zFront = baseZ + 2;
+    const zBack = baseZ + pierD - 2 - side;
+    const outer: Array<[number, number, number]> = [];
+    const inner: Array<[number, number, number]> = [];
+    pierXs.forEach((px, i) => {
+      const sx = px + Math.floor((pierW - side) / 2);
+      addSteelSpine(grid, sx, zFront, side, 2, spineTop);
+      addSteelSpine(grid, sx, zBack, side, 2, spineTop);
+      const cx = sx + Math.floor(side / 2);
+      const zones: Array<[number, number, number]> = [
+        [cx, 6, zFront + Math.floor(side / 2)],
+        [cx, 6, zBack + Math.floor(side / 2)],
+      ];
+      if (i === 0 || i === pierXs.length - 1) outer.push(...zones);
+      else inner.push(...zones);
+    });
+    loadZones.push(...outer, ...inner);
+  }
+
   grid.markAllDirty();
 
-  const playerSpawn: [number, number, number] = [
-    0,
-    2 * VOXEL_SIZE,
-    (depth * 0.5) * VOXEL_SIZE + 4.0,
-  ];
-
-  return { grid, loadZones, playerSpawn };
+  return {
+    grid,
+    loadZones,
+    playerSpawn: frontSpawn(depth, 4.0),
+    variant: layout,
+    armor,
+    regions: [structureTargetRegion(grid, 'Arch')],
+  };
 }

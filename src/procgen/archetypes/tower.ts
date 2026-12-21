@@ -1,139 +1,54 @@
 import {
-  MAX_GRID_X,
-  MAX_GRID_Y,
-  MAX_GRID_Z,
-  VOXEL_SIZE,
+  ARCHETYPE_VARIANTS,
   VoxelMaterial,
+  type ArchetypeBuildOptions,
+  type ArmorLevel,
   type SeededRng,
   type VoxBinModuleData,
 } from '../../core';
-import { VoxelGrid } from '../../voxel/voxelGrid';
-import type { ArchetypeBuildResult } from './arch';
+import {
+  applyExteriorWeathering,
+  clampGridSize,
+  createGroundedGrid,
+  fillCylinderRing,
+  fillHollowBox,
+  frontSpawn,
+  pickArmor,
+  pickVariant,
+  replaceMaterialInBox,
+  stampIfAvailable,
+  type ArchetypeBuildResult,
+} from './common';
+import {
+  HEAVY_REACH_Y,
+  addCenteredSpine,
+  addSteelSpine,
+  cutGallery,
+  gallerySpineSide,
+  massAbove,
+  stripArmoredSteel,
+  structureTargetRegion,
+  type PlanBox,
+} from './armor';
 
-type TowerVariant = 'campanile' | 'spire' | 'silo';
+type TowerShell = Pick<ArchetypeBuildResult, 'grid' | 'loadZones'>;
 
-function clampGridSize(x: number, y: number, z: number): [number, number, number] {
-  return [
-    Math.min(MAX_GRID_X, Math.max(24, Math.round(x))),
-    Math.min(MAX_GRID_Y, Math.max(24, Math.round(y))),
-    Math.min(MAX_GRID_Z, Math.max(24, Math.round(z))),
-  ];
-}
-
-function stampIfAvailable(
-  grid: VoxelGrid,
-  modules: Record<string, VoxBinModuleData>,
-  name: string,
-  ox: number,
-  oy: number,
-  oz: number,
-  opts?: { rotationY?: 0 | 1 | 2 | 3; materialOverride?: VoxelMaterial; replaceAirOnly?: boolean }
-): void {
-  const mod = modules[name];
-  if (!mod) return;
-  grid.stampModule(mod, Math.round(ox), Math.round(oy), Math.round(oz), opts);
-}
-
-function fillHollowBox(
-  grid: VoxelGrid,
-  x0: number,
-  y0: number,
-  z0: number,
-  x1: number,
-  y1: number,
-  z1: number,
-  thickness: number,
-  mat: VoxelMaterial
-): void {
-  grid.fillBox(x0, y0, z0, x1, y1, z1, mat);
-  if (x1 - x0 >= thickness * 2 && z1 - z0 >= thickness * 2) {
-    grid.fillBox(
-      x0 + thickness,
-      y0,
-      z0 + thickness,
-      x1 - thickness,
-      y1,
-      z1 - thickness,
-      VoxelMaterial.Air
-    );
-  }
-}
-
-function applyExteriorWeathering(
-  grid: VoxelGrid,
-  rng: SeededRng,
-  minY: number,
-  maxY: number,
-  chance: number
-): void {
-  for (let y = minY; y <= Math.min(grid.height - 2, maxY); y++) {
-    for (let z = 1; z < grid.depth - 1; z++) {
-      for (let x = 1; x < grid.width - 1; x++) {
-        const m = grid.get(x, y, z) as VoxelMaterial;
-        if (m !== VoxelMaterial.Concrete && m !== VoxelMaterial.Stone) continue;
-        const exposed =
-          grid.get(x - 1, y, z) === VoxelMaterial.Air ||
-          grid.get(x + 1, y, z) === VoxelMaterial.Air ||
-          grid.get(x, y, z - 1) === VoxelMaterial.Air ||
-          grid.get(x, y, z + 1) === VoxelMaterial.Air;
-        if (exposed && rng.chance(chance)) {
-          grid.set(x, y, z, VoxelMaterial.Sandstone);
-        }
-      }
-    }
-  }
-}
-
-function fillCylinderRing(
-  grid: VoxelGrid,
-  cx: number,
-  cz: number,
-  y0: number,
-  y1: number,
-  outerR: number,
-  innerR: number,
-  mat: VoxelMaterial
-): void {
-  const outerSq = outerR * outerR;
-  const innerSq = innerR * innerR;
-  const minX = Math.max(1, Math.floor(cx - outerR));
-  const maxX = Math.min(grid.width - 2, Math.ceil(cx + outerR));
-  const minZ = Math.max(1, Math.floor(cz - outerR));
-  const maxZ = Math.min(grid.depth - 2, Math.ceil(cz + outerR));
-  for (let y = Math.max(2, y0); y <= Math.min(grid.height - 2, y1); y++) {
-    for (let z = minZ; z <= maxZ; z++) {
-      const dz = z - cz;
-      for (let x = minX; x <= maxX; x++) {
-        const dx = x - cx;
-        const d2 = dx * dx + dz * dz;
-        if (d2 <= outerSq && d2 >= innerSq) {
-          grid.set(x, y, z, mat);
-        }
-      }
-    }
-  }
-}
-
-function buildCampanile(
-  rng: SeededRng,
-  modules: Record<string, VoxBinModuleData>
-): ArchetypeBuildResult {
+/**
+ * Campanile: 3–4 receding hollow tiers with corner piers, belfry openings and a cap.
+ * Heavy: the ground tier becomes an open loggia standing on its four corner piers, each
+ * carrying a steel spine placed where the corner piers of the first three tiers overlap.
+ */
+function buildCampanile(rng: SeededRng, modules: Record<string, VoxBinModuleData>, armor: ArmorLevel): TowerShell {
+  const heavy = armor === 'heavy';
   const tierCount = rng.pick([3, 4] as const);
-  const armoredCollar = rng.chance(0.45);
   const mainMat = rng.chance(0.55) ? VoxelMaterial.Stone : VoxelMaterial.Concrete;
   const trimMat = mainMat === VoxelMaterial.Stone ? VoxelMaterial.Concrete : VoxelMaterial.Stone;
   const baseHalf = rng.int(10, 12);
   const tierH = tierCount === 4 ? rng.int(9, 11) : rng.int(11, 13);
 
   const footprint = baseHalf * 2 + 12;
-  const [width, height, depth] = clampGridSize(
-    footprint + 14,
-    tierCount * tierH + 20,
-    footprint + 14
-  );
-
-  const grid = new VoxelGrid(width, height, depth);
-  grid.fillBox(0, 0, 0, width - 1, 1, depth - 1, VoxelMaterial.Bedrock);
+  const [width, height, depth] = clampGridSize(footprint + 14, tierCount * tierH + 20, footprint + 14);
+  const grid = createGroundedGrid(width, height, depth);
 
   const cx = Math.floor(width / 2);
   const cz = Math.floor(depth / 2);
@@ -145,6 +60,7 @@ function buildCampanile(
   let yCursor = 2;
   let currentHalf = baseHalf;
   let belfryY = 2;
+  let groundTop = 12;
 
   for (let t = 0; t < tierCount; t++) {
     const tTop = Math.min(height - 12, yCursor + tierH - 1);
@@ -164,8 +80,8 @@ function buildCampanile(
     grid.fillBox(x0, yCursor, z1 - pierS, x0 + pierS, tTop, z1, trimMat);
     grid.fillBox(x1 - pierS, yCursor, z1 - pierS, x1, tTop, z1, trimMat);
 
-    // Optional buttresses on lowest tier
-    if (t === 0 && rng.chance(0.75)) {
+    // Optional buttresses on lowest tier (an unarmored load path: not on heavy towers)
+    if (t === 0 && rng.chance(0.75) && !heavy) {
       stampIfAvailable(grid, modules, 'buttress', Math.max(1, x0 - 10), 2, cz - 4, {
         rotationY: 2,
         materialOverride: trimMat,
@@ -188,8 +104,9 @@ function buildCampanile(
     // Floor slab / cornice ledge between tiers
     grid.fillBox(x0 - 1, tTop - 1, z0 - 1, x1 + 1, tTop, z1 + 1, trimMat);
 
-    // Weak sandstone seam on ground tier so drilling undermines cleanly
     if (t === 0) {
+      groundTop = tTop;
+      // Weak sandstone seam on ground tier so drilling undermines cleanly
       const seamY = rng.int(5, 8);
       for (let y = seamY; y <= Math.min(tTop - 2, seamY + 2); y++) {
         for (let z = z0; z <= z1; z++) {
@@ -202,8 +119,8 @@ function buildCampanile(
         }
       }
 
-      // Optional armored steel collar bands on corner piers (keeps mid-walls drillable!)
-      if (armoredCollar) {
+      // Armored Steel collar bands low on the corner piers (keeps mid-walls drillable!)
+      if (armor !== 'none') {
         const collarY = 4;
         grid.fillBox(x0, collarY, z0, x0 + 2, collarY + 2, z0 + 2, VoxelMaterial.ArmoredSteel);
         grid.fillBox(x1 - 2, collarY, z0, x1, collarY + 2, z0 + 2, VoxelMaterial.ArmoredSteel);
@@ -211,10 +128,12 @@ function buildCampanile(
         grid.fillBox(x1 - 2, collarY, z1 - 2, x1, collarY + 2, z1, VoxelMaterial.ArmoredSteel);
       }
 
-      loadZones.push([cx, 6, z1 - 1]);
-      loadZones.push([cx, 6, z0 + 1]);
-      loadZones.push([x0 + 1, 6, cz]);
-      loadZones.push([x1 - 1, 6, cz]);
+      if (!heavy) {
+        loadZones.push([cx, 6, z1 - 1]);
+        loadZones.push([cx, 6, z0 + 1]);
+        loadZones.push([x0 + 1, 6, cz]);
+        loadZones.push([x1 - 1, 6, cz]);
+      }
     }
 
     // Vertical rebar inside middle piers
@@ -225,24 +144,14 @@ function buildCampanile(
       }
     }
 
-    if (isBelfry) {
-      belfryY = Math.max(2, yCursor - 1);
-    }
+    if (isBelfry) belfryY = Math.max(2, yCursor - 1);
 
     yCursor = tTop + 1;
     currentHalf = Math.max(6, currentHalf - rng.int(1, 2));
   }
 
   // Keystone command core seated inside the belfry lantern deck
-  grid.fillBox(
-    cx - 2,
-    Math.min(height - 9, belfryY),
-    cz - 2,
-    cx + 2,
-    Math.min(height - 6, belfryY + 3),
-    cz + 2,
-    VoxelMaterial.Keystone
-  );
+  grid.fillBox(cx - 2, Math.min(height - 9, belfryY), cz - 2, cx + 2, Math.min(height - 6, belfryY + 3), cz + 2, VoxelMaterial.Keystone);
 
   // Pyramid cap or stepped lantern spire
   const capStyle = rng.pick(['pyramid', 'lantern'] as const);
@@ -270,61 +179,70 @@ function buildCampanile(
   }
 
   applyExteriorWeathering(grid, rng, 3, yCursor, 0.08);
-  grid.markAllDirty();
 
-  const playerSpawn: [number, number, number] = [
-    0,
-    2 * VOXEL_SIZE,
-    (depth * 0.5) * VOXEL_SIZE + 4.2,
-  ];
-  return { grid, loadZones, playerSpawn };
+  if (heavy) {
+    // Open loggia on the ground tier: only the four corner piers cross it.
+    const x0 = cx - baseHalf;
+    const x1 = cx + baseHalf;
+    const z0 = cz - baseHalf;
+    const z1 = cz + baseHalf;
+    const p = 5; // corner pier side - 1 on the ground tier (wallT 4)
+    const pillars: PlanBox[] = [
+      { x0, z0, x1: x0 + p, z1: z0 + p },
+      { x0: x1 - p, z0, x1, z1: z0 + p },
+      { x0, z0: z1 - p, x1: x0 + p, z1 },
+      { x0: x1 - p, z0: z1 - p, x1, z1 },
+    ];
+    const galY0 = 5;
+    const galY1 = Math.max(galY0 + 2, Math.min(9, groundTop - 2));
+    cutGallery(grid, { x0: x0 - 2, z0: z0 - 2, x1: x1 + 2, z1: z1 + 2 }, galY0, galY1, pillars, trimMat);
+    const side = gallerySpineSide(massAbove(grid, HEAVY_REACH_Y + 1), massAbove(grid, galY1 + 1), 4, (p + 1) * (p + 1), 3);
+    // Spines hug the inner edge of the ground piers, where the receding upper tiers'
+    // corner piers still overlap, and run up into the third tier.
+    const spineTop = Math.min(height - 4, Math.max(HEAVY_REACH_Y + 6, 2 + tierH * 2 + 4));
+    const lo = p + 1 - side; // offset from the outer face
+    addSteelSpine(grid, x0 + lo, z0 + lo, side, 2, spineTop);
+    addSteelSpine(grid, x1 - p, z0 + lo, side, 2, spineTop);
+    addSteelSpine(grid, x0 + lo, z1 - p, side, 2, spineTop);
+    addSteelSpine(grid, x1 - p, z1 - p, side, 2, spineTop);
+    for (const b of pillars) {
+      loadZones.push([Math.floor((b.x0 + b.x1) / 2), 6, Math.floor((b.z0 + b.z1) / 2)]);
+    }
+  }
+
+  return { grid, loadZones };
 }
 
-function buildCantileverSpire(
-  rng: SeededRng,
-  modules: Record<string, VoxBinModuleData>
-): ArchetypeBuildResult {
+/**
+ * Spire: a hollow shaft carrying a cantilevered observation deck on corbels.
+ * Heavy: an embrasure gallery leaves only the four shaft corners, each with a steel spine
+ * running up into the deck.
+ */
+function buildCantileverSpire(rng: SeededRng, modules: Record<string, VoxBinModuleData>, armor: ArmorLevel): TowerShell {
+  const heavy = armor === 'heavy';
+  const steelOr = armor === 'none' ? VoxelMaterial.Rebar : VoxelMaterial.ArmoredSteel;
   const mainMat = rng.chance(0.65) ? VoxelMaterial.Concrete : VoxelMaterial.Stone;
   const trimMat = mainMat === VoxelMaterial.Concrete ? VoxelMaterial.Stone : VoxelMaterial.Concrete;
-  const useArmored = rng.chance(0.65);
   const shaftHalf = rng.int(7, 8);
   const deckHalf = shaftHalf + rng.int(4, 6);
   const shaftTopY = rng.int(26, 32);
   const deckH = rng.int(8, 10);
 
-  const [width, height, depth] = clampGridSize(
-    deckHalf * 2 + 20,
-    shaftTopY + deckH + 18,
-    deckHalf * 2 + 20
-  );
-
-  const grid = new VoxelGrid(width, height, depth);
-  grid.fillBox(0, 0, 0, width - 1, 1, depth - 1, VoxelMaterial.Bedrock);
+  const [width, height, depth] = clampGridSize(deckHalf * 2 + 20, shaftTopY + deckH + 18, deckHalf * 2 + 20);
+  const grid = createGroundedGrid(width, height, depth);
 
   const cx = Math.floor(width / 2);
   const cz = Math.floor(depth / 2);
   const loadZones: Array<[number, number, number]> = [];
 
-  // Flared base pedestal with 4 diagonal/cardinal legs
+  // Flared base pedestal
   const baseHalf = shaftHalf + 3;
   grid.fillBox(cx - baseHalf, 2, cz - baseHalf, cx + baseHalf, 5, cz + baseHalf, trimMat);
   const pillarName = rng.chance(0.5) ? 'pillar_fluted' : 'pillar_square';
-  stampIfAvailable(grid, modules, pillarName, cx - 5, 2, cz - 5, {
-    materialOverride: mainMat,
-  });
+  stampIfAvailable(grid, modules, pillarName, cx - 5, 2, cz - 5, { materialOverride: mainMat });
 
-  // Solid central shaft core up to cantilevered deck
-  fillHollowBox(
-    grid,
-    cx - shaftHalf,
-    2,
-    cz - shaftHalf,
-    cx + shaftHalf,
-    shaftTopY,
-    cz + shaftHalf,
-    4,
-    mainMat
-  );
+  // Hollow central shaft up to the cantilevered deck
+  fillHollowBox(grid, cx - shaftHalf, 2, cz - shaftHalf, cx + shaftHalf, shaftTopY, cz + shaftHalf, 4, mainMat);
   // Internal floor plates / bracing inside shaft
   for (let y = 10; y < shaftTopY; y += 8) {
     grid.fillBox(cx - shaftHalf, y, cz - shaftHalf, cx + shaftHalf, y + 1, cz + shaftHalf, trimMat);
@@ -335,27 +253,17 @@ function buildCantileverSpire(
   for (let y = seamY; y <= seamY + 2; y++) {
     for (let z = cz - shaftHalf; z <= cz + shaftHalf; z++) {
       for (let x = cx - shaftHalf; x <= cx + shaftHalf; x++) {
-        if (grid.get(x, y, z) === mainMat && rng.chance(0.75)) {
+        if (grid.get(x, y, z) === mainMat && rng.chance(0.55)) {
           grid.set(x, y, z, VoxelMaterial.Sandstone);
         }
       }
     }
   }
 
-  // Optional armored collar bracing around mid-shaft
-  if (useArmored) {
+  // Armored collar bracing around mid-shaft
+  if (armor !== 'none') {
     const braceY = Math.floor(shaftTopY * 0.45);
-    fillHollowBox(
-      grid,
-      cx - shaftHalf - 1,
-      braceY,
-      cz - shaftHalf - 1,
-      cx + shaftHalf + 1,
-      braceY + 2,
-      cz + shaftHalf + 1,
-      2,
-      VoxelMaterial.ArmoredSteel
-    );
+    fillHollowBox(grid, cx - shaftHalf - 1, braceY, cz - shaftHalf - 1, cx + shaftHalf + 1, braceY + 2, cz + shaftHalf + 1, 2, VoxelMaterial.ArmoredSteel);
   }
 
   // Stepped corbelled brackets fanning out to support the cantilevered deck
@@ -364,26 +272,16 @@ function buildCantileverSpire(
     const cy = shaftTopY - corbelSteps * 2 + s * 2;
     const ch = shaftHalf + Math.round(((deckHalf - shaftHalf) * (s + 1)) / (corbelSteps + 1));
     grid.fillBox(cx - ch, cy, cz - ch, cx + ch, cy + 1, cz + ch, trimMat);
-    // Thin rebar/steel ribs along cardinal axes
-    grid.fillBox(cx - 1, cy, cz - ch, cx + 1, cy + 1, cz + ch, useArmored ? VoxelMaterial.ArmoredSteel : VoxelMaterial.Rebar);
-    grid.fillBox(cx - ch, cy, cz - 1, cx + ch, cy + 1, cz + 1, useArmored ? VoxelMaterial.ArmoredSteel : VoxelMaterial.Rebar);
+    // Thin steel ribs along cardinal axes
+    grid.fillBox(cx - 1, cy, cz - ch, cx + 1, cy + 1, cz + ch, steelOr);
+    grid.fillBox(cx - ch, cy, cz - 1, cx + ch, cy + 1, cz + 1, steelOr);
   }
 
   // Cantilevered observation / clock / radar deck
   const deckY0 = shaftTopY;
   const deckY1 = Math.min(height - 12, deckY0 + deckH - 1);
   grid.fillBox(cx - deckHalf, deckY0, cz - deckHalf, cx + deckHalf, deckY0 + 2, cz + deckHalf, mainMat);
-  fillHollowBox(
-    grid,
-    cx - deckHalf,
-    deckY0 + 3,
-    cz - deckHalf,
-    cx + deckHalf,
-    deckY1 - 2,
-    cz + deckHalf,
-    2,
-    mainMat
-  );
+  fillHollowBox(grid, cx - deckHalf, deckY0 + 3, cz - deckHalf, cx + deckHalf, deckY1 - 2, cz + deckHalf, 2, mainMat);
   // Panoramic slit windows on all 4 sides
   const winY0 = deckY0 + 4;
   const winY1 = Math.max(winY0 + 1, deckY1 - 4);
@@ -401,42 +299,54 @@ function buildCantileverSpire(
   // Stepped spire / radar mast
   grid.fillBox(cx - 1, topY + 3, cz - 1, cx + 1, lanternTop, cz + 1, VoxelMaterial.Rebar);
   if (rng.chance(0.7) && topY + 4 < height - 2) {
-    // Radar crossbar arms
-    grid.fillBox(cx - 7, topY + 4, cz, cx + 7, topY + 4, cz, useArmored ? VoxelMaterial.ArmoredSteel : VoxelMaterial.Rebar);
+    grid.fillBox(cx - 7, topY + 4, cz, cx + 7, topY + 4, cz, steelOr);
   }
 
-  loadZones.push([cx, 7, cz + shaftHalf]);
-  loadZones.push([cx, 7, cz - shaftHalf]);
-  loadZones.push([cx - shaftHalf, 7, cz]);
-  loadZones.push([cx + shaftHalf, 7, cz]);
-
   applyExteriorWeathering(grid, rng, 3, deckY1, 0.06);
-  grid.markAllDirty();
 
-  const playerSpawn: [number, number, number] = [
-    0,
-    2 * VOXEL_SIZE,
-    (depth * 0.5) * VOXEL_SIZE + 4.2,
-  ];
-  return { grid, loadZones, playerSpawn };
+  if (heavy) {
+    const sx0 = cx - shaftHalf;
+    const sx1 = cx + shaftHalf;
+    const sz0 = cz - shaftHalf;
+    const sz1 = cz + shaftHalf;
+    const p = 4;
+    const pillars: PlanBox[] = [
+      { x0: sx0, z0: sz0, x1: sx0 + p, z1: sz0 + p },
+      { x0: sx1 - p, z0: sz0, x1: sx1, z1: sz0 + p },
+      { x0: sx0, z0: sz1 - p, x1: sx0 + p, z1: sz1 },
+      { x0: sx1 - p, z0: sz1 - p, x1: sx1, z1: sz1 },
+    ];
+    const galY0 = 6;
+    const galY1 = 9;
+    cutGallery(grid, { x0: sx0 - 1, z0: sz0 - 1, x1: sx1 + 1, z1: sz1 + 1 }, galY0, galY1, pillars, mainMat);
+    const side = gallerySpineSide(massAbove(grid, HEAVY_REACH_Y + 1), massAbove(grid, galY1 + 1), 4, (p + 1) * (p + 1), 3);
+    for (const b of pillars) {
+      const [x, z] = addCenteredSpine(grid, b, side, 2, deckY0 + 1);
+      loadZones.push([x + Math.floor(side / 2), 7, z + Math.floor(side / 2)]);
+    }
+  } else {
+    loadZones.push([cx, 7, cz + shaftHalf]);
+    loadZones.push([cx, 7, cz - shaftHalf]);
+    loadZones.push([cx - shaftHalf, 7, cz]);
+    loadZones.push([cx + shaftHalf, 7, cz]);
+  }
+
+  return { grid, loadZones };
 }
 
-function buildArmoredSilo(
-  rng: SeededRng,
-  _modules: Record<string, VoxBinModuleData>
-): ArchetypeBuildResult {
+/**
+ * Silo: a thick cylinder with cardinal buttress ribs, steel hoops and a reactor crown.
+ * Heavy: a hopper gallery cuts the drum between the four ribs; each rib carries a steel
+ * spine from the bedrock to the crown.
+ */
+function buildArmoredSilo(rng: SeededRng, armor: ArmorLevel): TowerShell {
+  const heavy = armor === 'heavy';
   const outerR = rng.int(10, 12);
   const innerR = outerR - 4;
   const siloH = rng.int(34, 42);
 
-  const [width, height, depth] = clampGridSize(
-    outerR * 2 + 24,
-    siloH + 18,
-    outerR * 2 + 24
-  );
-
-  const grid = new VoxelGrid(width, height, depth);
-  grid.fillBox(0, 0, 0, width - 1, 1, depth - 1, VoxelMaterial.Bedrock);
+  const [width, height, depth] = clampGridSize(outerR * 2 + 24, siloH + 18, outerR * 2 + 24);
+  const grid = createGroundedGrid(width, height, depth);
 
   const cx = Math.floor(width / 2);
   const cz = Math.floor(depth / 2);
@@ -449,15 +359,14 @@ function buildArmoredSilo(
   // Solid base plinth skirt
   fillCylinderRing(grid, cx, cz, 2, 5, outerR + 2, innerR - 1, VoxelMaterial.Stone);
 
-  // Prominent ArmoredSteel structural collar rings around lower & mid silo
-  const ringYs = [6, 15, Math.min(siloH - 6, 26)];
+  // Prominent ArmoredSteel structural hoops around lower & mid silo
+  const ringYs = heavy ? [15, Math.min(siloH - 6, 26)] : [6, 15, Math.min(siloH - 6, 26)];
   for (const ry of ringYs) {
     fillCylinderRing(grid, cx, cz, ry, ry + 2, outerR + 1, outerR - 2, VoxelMaterial.ArmoredSteel);
   }
 
-  // Leave drillable sandstone/concrete bays around lower skirt between cardinal ribs
-  const seamY = 3;
-  for (let y = seamY; y <= 5; y++) {
+  // Leave drillable sandstone bays around lower skirt between cardinal ribs
+  for (let y = 3; y <= 5; y++) {
     for (let z = cz - outerR - 2; z <= cz + outerR + 2; z++) {
       for (let x = cx - outerR - 2; x <= cx + outerR + 2; x++) {
         const dx = x - cx;
@@ -490,50 +399,75 @@ function buildArmoredSilo(
   fillCylinderRing(grid, cx, cz, crownY + 2, crownY + 4, outerR - 2, 3, VoxelMaterial.ArmoredSteel);
 
   // Keystone command/reactor core seated in upper deck lantern
-  grid.fillBox(
-    cx - 3,
-    crownY + 2,
-    cz - 3,
-    cx + 3,
-    Math.min(height - 3, crownY + 6),
-    cz + 3,
-    VoxelMaterial.Keystone
-  );
+  grid.fillBox(cx - 3, crownY + 2, cz - 3, cx + 3, Math.min(height - 3, crownY + 6), cz + 3, VoxelMaterial.Keystone);
   // Secondary upper-ring keystone markers on opposite sides
   if (crownY + 6 < height - 1) {
     grid.fillBox(cx - outerR + 2, crownY + 2, cz - 1, cx - outerR + 4, crownY + 4, cz + 1, VoxelMaterial.Keystone);
     grid.fillBox(cx + outerR - 4, crownY + 2, cz - 1, cx + outerR - 2, crownY + 4, cz + 1, VoxelMaterial.Keystone);
   }
 
-  // Load zones near drillable diagonal lower bays
-  const diag = Math.round(outerR * 0.7);
-  loadZones.push([cx + diag, 4, cz + diag]);
-  loadZones.push([cx - diag, 4, cz + diag]);
-  loadZones.push([cx + diag, 4, cz - diag]);
-  loadZones.push([cx - diag, 4, cz - diag]);
-
   applyExteriorWeathering(grid, rng, 3, siloH, 0.06);
-  grid.markAllDirty();
 
-  const playerSpawn: [number, number, number] = [
-    0,
-    2 * VOXEL_SIZE,
-    (depth * 0.5) * VOXEL_SIZE + 4.4,
-  ];
-  return { grid, loadZones, playerSpawn };
+  if (armor === 'none') {
+    // Unarmored silo: hoops and rib plates become rebar, the crown cap plain concrete.
+    const r = outerR + 3;
+    replaceMaterialInBox(grid, cx - r, crownY + 2, cz - r, cx + r, crownY + 4, cz + r, VoxelMaterial.ArmoredSteel, VoxelMaterial.Concrete);
+    stripArmoredSteel(grid, VoxelMaterial.Rebar);
+  }
+
+  if (heavy) {
+    // Hopper gallery: the drum is cut between the four ribs, which carry steel spines.
+    const ribs: PlanBox[] = [
+      { x0: cx - 3, z0: cz - outerR - 2, x1: cx + 3, z1: cz - outerR + 3 },
+      { x0: cx - 3, z0: cz + outerR - 3, x1: cx + 3, z1: cz + outerR + 2 },
+      { x0: cx - outerR - 2, z0: cz - 3, x1: cx - outerR + 3, z1: cz + 3 },
+      { x0: cx + outerR - 3, z0: cz - 3, x1: cx + outerR + 2, z1: cz + 3 },
+    ];
+    const galY0 = 6;
+    const galY1 = 10;
+    const r = outerR + 3;
+    cutGallery(grid, { x0: cx - r, z0: cz - r, x1: cx + r, z1: cz + r }, galY0, galY1, ribs, mainMat);
+    const side = gallerySpineSide(massAbove(grid, HEAVY_REACH_Y + 1), massAbove(grid, galY1 + 1), 4, 42, 3);
+    for (const b of ribs) {
+      const [x, z] = addCenteredSpine(grid, b, side, 2, crownY);
+      loadZones.push([x + Math.floor(side / 2), 8, z + Math.floor(side / 2)]);
+    }
+  } else {
+    // Load zones near drillable diagonal lower bays
+    const diag = Math.round(outerR * 0.7);
+    loadZones.push([cx + diag, 4, cz + diag]);
+    loadZones.push([cx - diag, 4, cz + diag]);
+    loadZones.push([cx + diag, 4, cz - diag]);
+    loadZones.push([cx - diag, 4, cz - diag]);
+  }
+
+  return { grid, loadZones };
 }
 
+/**
+ * TOWER — tall masonry and cantilevers (campanile / spire / silo).
+ * Armor: light = collars / hoops / corbel ribs; heavy = see the individual builders.
+ */
 export function buildTowerArchetype(
   rng: SeededRng,
-  modules: Record<string, VoxBinModuleData>
+  modules: Record<string, VoxBinModuleData>,
+  options?: ArchetypeBuildOptions
 ): ArchetypeBuildResult {
-  const variant: TowerVariant = rng.pick(['campanile', 'spire', 'silo'] as const);
-  switch (variant) {
-    case 'campanile':
-      return buildCampanile(rng, modules);
-    case 'spire':
-      return buildCantileverSpire(rng, modules);
-    case 'silo':
-      return buildArmoredSilo(rng, modules);
-  }
+  const variant = pickVariant(rng, ARCHETYPE_VARIANTS.TOWER, options);
+  const armor = pickArmor(rng, options, 0.45);
+  const shell =
+    variant === 'campanile'
+      ? buildCampanile(rng, modules, armor)
+      : variant === 'spire'
+        ? buildCantileverSpire(rng, modules, armor)
+        : buildArmoredSilo(rng, armor);
+  shell.grid.markAllDirty();
+  return {
+    grid: shell.grid,
+    loadZones: shell.loadZones,
+    playerSpawn: frontSpawn(shell.grid.depth, variant === 'silo' ? 4.4 : 4.2),
+    variant,
+    armor,
+    regions: [structureTargetRegion(shell.grid, 'Tower')],
+  };
 }
