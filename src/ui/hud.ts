@@ -1,5 +1,16 @@
 import { MATERIALS, VoxelMaterial, type GoalProgress, type LevelConfig } from '../core';
 import { getMission } from '../campaign/missions';
+import { goalLiveStatus } from './goalStatus';
+
+/** Mission title card shown when a mission is deployed. */
+export interface MissionCardInfo {
+  /** e.g. "ACT II · 3". */
+  kicker: string;
+  title: string;
+  /** Primary objective label. */
+  objective: string;
+  intel: string;
+}
 
 export interface HudProgressData {
   goals: GoalProgress[];
@@ -148,11 +159,11 @@ const HUD_CSS = `
   right: 16px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-width: 248px;
-  max-width: 310px;
+  gap: 7px;
+  width: 318px;
+  max-width: calc(50vw - 24px);
   padding: 10px 12px;
-  background: rgba(18, 21, 25, 0.84);
+  background: rgba(18, 21, 25, 0.86);
   border: 1px solid rgba(156, 163, 175, 0.3);
   border-right: 3px solid #9ca3af;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
@@ -169,11 +180,12 @@ const HUD_CSS = `
 }
 
 .um-goal-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 7px;
   font-size: 11px;
+  line-height: 1.3;
   color: #d1d5db;
 }
 
@@ -181,18 +193,15 @@ const HUD_CSS = `
   color: #fef3c7;
 }
 
-.um-goal-left {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
+.um-goal-item.is-failed {
+  color: #9ca3af;
 }
 
 .um-goal-stars {
-  flex-shrink: 0;
   font-size: 11px;
   letter-spacing: -1px;
   color: #4b5563;
+  white-space: nowrap;
 }
 
 .um-goal-item.is-done .um-goal-stars {
@@ -200,22 +209,174 @@ const HUD_CSS = `
   text-shadow: 0 0 8px rgba(245, 158, 11, 0.65);
 }
 
+.um-goal-item.is-failed .um-goal-stars {
+  color: #7f1d1d;
+}
+
 .um-goal-label {
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+
+.um-goal-item.is-failed .um-goal-label {
+  text-decoration: line-through;
+  text-decoration-color: rgba(248, 113, 113, 0.7);
 }
 
 .um-goal-count {
-  flex-shrink: 0;
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: #9ca3af;
+  white-space: nowrap;
+  text-align: right;
 }
 
 .um-goal-item.is-done .um-goal-count {
   color: #f59e0b;
+}
+
+.um-goal-item.is-failed .um-goal-count {
+  color: #f87171;
+}
+
+.um-goal-item.is-track .um-goal-count {
+  color: #86efac;
+}
+
+/* Mission start title card (never takes input) */
+.um-mission-card {
+  position: absolute;
+  top: 19%;
+  left: 50%;
+  width: min(560px, calc(100vw - 32px));
+  transform: translate(-50%, 0);
+  padding: 14px 20px 15px;
+  background: linear-gradient(90deg, rgba(14, 17, 21, 0.0), rgba(14, 17, 21, 0.88) 12%, rgba(14, 17, 21, 0.88) 88%, rgba(14, 17, 21, 0.0));
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+}
+
+.um-mission-card.is-visible {
+  visibility: visible;
+  animation: um-card-life var(--um-card-ms, 5200ms) ease both;
+}
+
+@keyframes um-card-life {
+  0% { opacity: 0; transform: translate(-50%, -8px); }
+  8% { opacity: 1; transform: translate(-50%, 0); }
+  78% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes um-card-life {
+    0% { opacity: 0; }
+    6% { opacity: 1; }
+    80% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+}
+
+.um-mc-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  color: #f59e0b;
+}
+
+.um-mc-title {
+  margin-top: 4px;
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: #f9fafb;
+  line-height: 1.05;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.6);
+}
+
+.um-mc-rule {
+  width: 64px;
+  height: 2px;
+  margin: 9px auto 8px;
+  background: #f59e0b;
+}
+
+.um-mc-objective {
+  font-size: 13px;
+  font-weight: 700;
+  color: #fef3c7;
+  letter-spacing: 0.04em;
+}
+
+.um-mc-objective .um-mc-star {
+  color: #f59e0b;
+  margin-right: 6px;
+}
+
+.um-mc-intel {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #d1d5db;
+}
+
+.um-mc-intel b {
+  color: #fbbf24;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  margin-right: 4px;
+}
+
+@media (max-height: 500px) {
+  .um-mission-card {
+    top: 36%;
+    padding: 8px 14px 9px;
+  }
+  .um-mc-kicker {
+    font-size: 10px;
+  }
+  .um-mc-rule {
+    margin: 6px auto 5px;
+  }
+  .um-mc-objective {
+    font-size: 12px;
+  }
+  /* Clear the touch top bar (PAUSE / RESET / …) that sits centred at the top edge. */
+  .um-hud-status,
+  .um-hud-goals {
+    top: 50px;
+  }
+  .um-hud-status {
+    left: 10px;
+    min-width: 176px;
+    padding: 7px 9px;
+    gap: 5px;
+  }
+  .um-hud-status-row {
+    font-size: 10px;
+  }
+  .um-mc-title {
+    font-size: 21px;
+  }
+  .um-mc-intel {
+    display: none;
+  }
+  .um-hud-goals {
+    right: 10px;
+    width: 268px;
+    padding: 7px 9px;
+    gap: 5px;
+  }
+  .um-goal-item,
+  .um-goal-count {
+    font-size: 10px;
+  }
 }
 
 /* Center crosshair + cooldown ring */
@@ -501,7 +662,7 @@ function getMaterialRingColor(material: VoxelMaterial): string {
     case VoxelMaterial.Concrete:
       return '#cbd5e1';
     case VoxelMaterial.ArmoredSteel:
-      return '#6b93c2';
+      return '#7dd3fc';
     default:
       return '#9aa0a6';
   }
@@ -538,6 +699,8 @@ export class HudController {
   private toastEl: HTMLElement | null = null;
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private missionCardEl: HTMLElement | null = null;
+  private missionCardTimer: ReturnType<typeof setTimeout> | null = null;
   private currentConfig: LevelConfig | null = null;
   private muted = false;
   private c4Unlocked = false;
@@ -618,7 +781,9 @@ export class HudController {
 
       <div class="um-toast accent-amber" data-role="toast"></div>
 
-      <div class="um-controls-hint">
+      <div class="um-mission-card" data-role="mission-card" aria-live="polite"></div>
+
+      <div class="um-controls-hint" data-role="controls-hint">
         LMB Drill · RMB/E Burst · [G] C4 · [X] Detonate · R Reset · N Next Seed · ESC Pause
       </div>
     `;
@@ -644,16 +809,23 @@ export class HudController {
     this.c4PipsEl = root.querySelector('[data-role="c4-pips"]');
     this.c4TrackEl = root.querySelector('[data-role="c4-track"]');
     this.toastEl = root.querySelector('[data-role="toast"]');
+    this.missionCardEl = root.querySelector('[data-role="mission-card"]');
 
     this.setMuted(this.muted);
   }
 
   setLevel(config: LevelConfig): void {
     this.currentConfig = config;
+    const hint = this.root?.querySelector<HTMLElement>('[data-role="controls-hint"]');
+    if (hint) {
+      const m = getMission(config.missionId);
+      const c4 = !m || m.loadout.c4Charges > 0 ? ' · [G] C4 · [X] Detonate' : '';
+      hint.textContent = `LMB Drill · RMB/E Burst${c4} · Q Scan · R Restart · ${m ? 'N Next Mission' : 'N Next Seed'} · ESC Pause`;
+    }
     if (this.seedEl) {
       const mission = getMission(config.missionId);
       this.seedEl.textContent = mission
-        ? `${mission.id.toUpperCase()} · ${mission.title}`
+        ? `${mission.actIndex}-${mission.index} · ${mission.title.toUpperCase()}`
         : config.seedCode;
     }
 
@@ -805,10 +977,8 @@ export class HudController {
     const fragment = document.createDocumentFragment();
     for (const entry of goals) {
       const row = document.createElement('div');
-      row.className = `um-goal-item${entry.completed ? ' is-done' : ''}`;
-
-      const left = document.createElement('div');
-      left.className = 'um-goal-left';
+      const status = goalLiveStatus(entry);
+      row.className = `um-goal-item is-${status}`;
 
       const stars = document.createElement('span');
       stars.className = 'um-goal-stars';
@@ -819,18 +989,22 @@ export class HudController {
       label.textContent = entry.goal.label;
       label.title = entry.goal.label;
 
-      left.appendChild(stars);
-      left.appendChild(label);
-
       const count = document.createElement('span');
       count.className = 'um-goal-count';
       const unit = entry.goal.unit ?? '';
       const cur = Math.round(entry.current);
       const tgt = Math.round(entry.goal.target);
-      const unitSuffix = unit ? (unit === '%' || unit === 's' ? unit : ` ${unit}`) : '';
-      count.textContent = `${cur}/${tgt}${unitSuffix}`;
+      if (entry.goal.type === 'no_burst') {
+        count.textContent = cur === 0 ? (entry.completed ? '✓' : 'CLEAN') : 'USED';
+      } else if (entry.goal.type === 'charge_limit') {
+        count.textContent = `${cur}/${tgt} C4`;
+      } else {
+        const unitSuffix = unit ? (unit === '%' || unit === 's' ? unit : ` ${unit}`) : '';
+        count.textContent = `${cur}/${tgt}${unitSuffix}`;
+      }
 
-      row.appendChild(left);
+      row.appendChild(stars);
+      row.appendChild(label);
       row.appendChild(count);
       fragment.appendChild(row);
     }
@@ -862,12 +1036,45 @@ export class HudController {
     }, 2600);
   }
 
+  /**
+   * Mission title card ("ACT II · 3 — THE OLD STACK", primary objective, intel). Purely
+   * visual (pointer-events: none) and fades out by itself.
+   */
+  showMissionCard(info: MissionCardInfo, durationMs = 5200): void {
+    const el = this.missionCardEl;
+    if (!el) return;
+    if (this.missionCardTimer) clearTimeout(this.missionCardTimer);
+    const esc = (t: string): string => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    el.innerHTML = `
+      <div class="um-mc-kicker">${esc(info.kicker)}</div>
+      <div class="um-mc-title">${esc(info.title.toUpperCase())}</div>
+      <div class="um-mc-rule"></div>
+      <div class="um-mc-objective"><span class="um-mc-star">★</span>${esc(info.objective)}</div>
+      <div class="um-mc-intel"><b>INTEL</b>${esc(info.intel)}</div>
+    `;
+    el.style.setProperty('--um-card-ms', `${durationMs}ms`);
+    el.classList.remove('is-visible');
+    void el.offsetWidth; // restart the animation
+    el.classList.add('is-visible');
+    this.missionCardTimer = setTimeout(() => {
+      el.classList.remove('is-visible');
+      this.missionCardTimer = null;
+    }, durationMs + 50);
+  }
+
+  hideMissionCard(): void {
+    if (this.missionCardTimer) clearTimeout(this.missionCardTimer);
+    this.missionCardTimer = null;
+    this.missionCardEl?.classList.remove('is-visible');
+  }
+
   setVisible(visible: boolean): void {
     if (!this.root) return;
     this.root.classList.toggle('is-hidden', !visible);
   }
 
   dispose(): void {
+    if (this.missionCardTimer) clearTimeout(this.missionCardTimer);
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;

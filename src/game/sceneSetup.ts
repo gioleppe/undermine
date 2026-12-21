@@ -176,9 +176,11 @@ export function createSceneSetup(
   container.innerHTML = '';
   container.appendChild(renderer.domElement);
 
-  // Warm directional quarry sun with soft shadows
+  // Warm directional quarry sun with soft shadows. It sits high over the player's side of the
+  // pad (+Z, where every spawn is) and off to the right, so the face the player first sees is
+  // sunlit and the east faces get a slightly stronger key — shadows still fall behind / left.
   const sunLight = new THREE.DirectionalLight(0xfff1dc, 2.35);
-  sunLight.position.set(22, 34, 18);
+  sunLight.position.set(17, 33, 29);
   sunLight.castShadow = true;
   const shadowSize = isMobile ? 1024 : 2048;
   sunLight.shadow.mapSize.set(shadowSize, shadowSize);
@@ -194,13 +196,19 @@ export function createSceneSetup(
   scene.add(sunLight);
 
   // Sky / concrete bounce hemisphere light
-  const hemiLight = new THREE.HemisphereLight(0xd9ecff, 0x6b6257, 0.85);
+  const hemiLight = new THREE.HemisphereLight(0xd9ecff, 0x6b6257, 1.0);
   scene.add(hemiLight);
 
   // Cool opposite fill light so shadowed faces remain readable
   const fillLight = new THREE.DirectionalLight(0x9ec0e6, 0.45);
   fillLight.position.set(-18, 16, -20);
   scene.add(fillLight);
+
+  // Low cool front-left fill: lifts the west / underside faces seen from the spawn side
+  // without flattening the key light's form.
+  const frontFill = new THREE.DirectionalLight(0xc7d8ec, 0.5);
+  frontFill.position.set(-20, 9, 24);
+  scene.add(frontFill);
 
   const envGroup = buildQuarryEnvironment(scene);
 

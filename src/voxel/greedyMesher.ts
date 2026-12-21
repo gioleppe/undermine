@@ -8,17 +8,38 @@ const CRACK_MULT = [1.0, 0.82, 0.64, 0.45] as const;
 // Directional face shade multipliers: +X, -X, +Y, -Y, +Z, -Z
 const FACE_SHADE = [0.92, 0.86, 1.0, 0.72, 0.89, 0.82] as const;
 
-// Precomputed linear RGB table for each material
+// Precomputed linear RGB table for each material (every VoxelMaterial, incl. Armored Steel)
 const LINEAR_COLORS: Array<[number, number, number]> = [];
 {
   const tmp = new THREE.Color();
-  for (let m = 0; m <= 6; m++) {
+  for (let m = 0; m <= VoxelMaterial.ArmoredSteel; m++) {
     tmp.setHex(MATERIALS[m as VoxelMaterial].colorHex);
     LINEAR_COLORS[m] = [tmp.r, tmp.g, tmp.b];
   }
 }
 
 const STRESS_COLOR = new THREE.Color(0xff8c1a);
+
+/**
+ * Armored Steel plate pattern (readability): steel faces are split into riveted plates —
+ * a darker seam every PLATE voxels plus alternating plate tones — so steel never reads as
+ * shadowed stone. Encoded in the greedy mask key, so it only costs extra quads on steel.
+ * 0 = not steel / no pattern, 1 = seam, 2 = plate A, 3 = plate B.
+ */
+const STEEL_PLATE = 4;
+const STEEL_PATTERN_MULT = [1.0, 0.62, 1.0, 0.9] as const;
+
+function steelPattern(d: number, x: number, y: number, z: number): number {
+  if (d === 1) {
+    // Top / bottom faces: checker of plates, seams on both axes.
+    if (x % STEEL_PLATE === 0 || z % STEEL_PLATE === 0) return 1;
+    return (((x / STEEL_PLATE) | 0) + ((z / STEEL_PLATE) | 0)) & 1 ? 3 : 2;
+  }
+  // Side faces: horizontal seams (plate courses), plate tone alternates per course and column.
+  const h = d === 0 ? z : x;
+  if (y % STEEL_PLATE === 0) return 1;
+  return (((y / STEEL_PLATE) | 0) + ((h / (STEEL_PLATE * 2)) | 0)) & 1 ? 3 : 2;
+}
 const STRESS_R = STRESS_COLOR.r;
 const STRESS_G = STRESS_COLOR.g;
 const STRESS_B = STRESS_COLOR.b;
@@ -51,7 +72,8 @@ function packMaskKey(
   ao10: number,
   ao11: number,
   ao01: number,
-  stress: number
+  stress: number,
+  pattern: number
 ): number {
   return (
     mat |
@@ -60,7 +82,8 @@ function packMaskKey(
     (ao00 << 6) |
     (ao10 << 8) |
     (ao11 << 10) |
-    (ao01 << 12)
+    (ao01 << 12) |
+    (pattern << 14)
   );
 }
 
@@ -191,7 +214,8 @@ function buildGreedyMesh(
               ao10,
               ao11,
               ao01,
-              stress
+              stress,
+              mat === VoxelMaterial.ArmoredSteel ? steelPattern(d, px, py, pz) : 0
             );
             anyVisible = true;
           }
@@ -242,6 +266,7 @@ function buildGreedyMesh(
             const ao10 = (key >> 8) & 0x3;
             const ao11 = (key >> 10) & 0x3;
             const ao01 = (key >> 12) & 0x3;
+            const pattern = (key >> 14) & 0x3;
 
             q[d] = slice + (isBack ? 0 : 1);
             q[u] = uMin + i;
@@ -276,7 +301,7 @@ function buildGreedyMesh(
             const baseColor = LINEAR_COLORS[mat] ?? LINEAR_COLORS[VoxelMaterial.Concrete];
             const crackMult = CRACK_MULT[crackBucket];
             const variation = 0.94 + computeCellHash(q[0], q[1], q[2]) * 0.12;
-            const shade = faceShade * crackMult * variation;
+            const shade = faceShade * crackMult * variation * STEEL_PATTERN_MULT[pattern];
 
             let cr = baseColor[0] * shade;
             let cg = baseColor[1] * shade;

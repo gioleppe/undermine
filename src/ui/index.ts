@@ -1,12 +1,14 @@
 export {
   HudController,
   type HudProgressData,
+  type MissionCardInfo,
   type ToastAccent,
 } from './hud';
 export {
   OverlayController,
   type OverlayCallbacks,
   type OverlayMode,
+  type PreviewResult,
   type StartTab,
   type VictoryStats,
 } from './overlay';

@@ -347,7 +347,7 @@ export const MISSIONS: readonly MissionDef[] = [
     title: 'Blast Door',
     structure: 'Raised Strongroom',
     briefing:
-      'A strongroom up on piers with armored bands round it, bullion cores inside. You have three charges; the bands are steel, the piers are not.',
+      'The old works bank: a steel strongroom up on four concrete pedestals inside the banking hall, bullion cores inside. Three charges; the shell is steel, the pedestals are not.',
     intel: 'Light armor: the drill can go around the steel. C4 is a shortcut, not a requirement.',
     blueprint: { archetype: 'VAULT', variant: 'strongroom', armor: 'light', seedNum: 6420 },
     loadout: { c4Charges: 3 },
@@ -417,7 +417,7 @@ export const MISSIONS: readonly MissionDef[] = [
     structure: 'Car Park',
     briefing:
       'Multi-storey car park on armored columns. Five charges; bring the decks down floor on floor.',
-    intel: 'Breach a line of columns along one side and the decks pancake one after another.',
+    intel: 'Six blade columns carry every deck. Breach enough of them in one sequence and the decks pancake floor on floor.',
     blueprint: { archetype: 'HIGHRISE', variant: 'carpark', armor: 'heavy', seedNum: 8588 },
     loadout: { c4Charges: 5 },
     objectives: [
@@ -433,8 +433,8 @@ export const MISSIONS: readonly MissionDef[] = [
     title: 'Kiln No. 4',
     structure: 'Kiln Stack',
     briefing:
-      'The old kiln and its stack, steel-jacketed where it matters. Take it down and the Ironworks is finished.',
-    intel: 'The stack stands on the kiln: breach the kiln supports and the stack comes with it.',
+      'The old kiln house and the stack beside it, steel spines hidden in the stack base. Take it down and the Ironworks is finished.',
+    intel: 'The stack stands on its own hollow base, not on the kiln house. Scan the base: one well-placed charge can cut two spines at once.',
     blueprint: { archetype: 'CHIMNEY', variant: 'kiln', armor: 'heavy', seedNum: 4252 },
     loadout: { c4Charges: 4 },
     objectives: [
@@ -522,7 +522,7 @@ export const MISSIONS: readonly MissionDef[] = [
     structure: 'Citadel Slab Bunker',
     briefing:
       'A thick roof slab on armored walls — the harbor citadel itself. Breach the walls and the slab buries the rest.',
-    intel: 'One slab, many supports: find the walls carrying most of it before you spend a charge.',
+    intel: 'The slab crosses the firing slit on its corner bastions. Scan for the spines — you do not need to cut them all.',
     blueprint: { archetype: 'BUNKER', variant: 'citadel_slab', armor: 'heavy', seedNum: 8588 },
     loadout: { c4Charges: 3 },
     objectives: [
@@ -576,7 +576,7 @@ export const MISSIONS: readonly MissionDef[] = [
     structure: 'Arch Dam',
     briefing:
       'Curved arch dam, the abutments are bedrock and will not move. Everything between them comes down.',
-    intel: 'An arch dam pushes into its abutments — cut it at the crown and both halves lose their thrust.',
+    intel: 'The arch stands on a handful of bearings between the outlets. Breach a run of neighbours and the wall lets go of its abutments.',
     blueprint: { archetype: 'DAM', variant: 'arch', armor: 'heavy', seedNum: 6149 },
     loadout: { c4Charges: 4 },
     objectives: [
@@ -609,8 +609,8 @@ export const MISSIONS: readonly MissionDef[] = [
     title: 'Containment',
     structure: 'Reactor Vault',
     briefing:
-      'The reactor hall, core vessel hung on armored girders. Get the vessel on the floor before the inspectors arrive.',
-    intel: 'The vessel hangs from girders on the hall walls — breach their supports, not the vessel.',
+      'The reactor hall: core vessel hung from the crane girders, the whole drum standing on six armored piers. Get the vessel on the floor before the inspectors arrive.',
+    intel: 'Dome, girders and vessel all come down on the same six piers. Spend your charges on piers, never on the vessel.',
     blueprint: { archetype: 'VAULT', variant: 'reactor', armor: 'heavy', seedNum: 3981 },
     loadout: { c4Charges: 4 },
     objectives: [
@@ -626,8 +626,8 @@ export const MISSIONS: readonly MissionDef[] = [
     title: 'Podium Tower',
     structure: 'Tower on Podium',
     briefing:
-      'Tower on a podium, armored transfer columns in between. Bring the whole stack down and keep the drill work light.',
-    intel: 'The tower stands on the podium columns — breach them in one sequence and it all pancakes.',
+      'Tower on a retail podium, its armored corner columns running straight down through the shops. Bring the whole stack down and keep the drill work light.',
+    intel: 'Ignore the slender shop columns: the tower stands on its own four corners and its core. Breach those in one sequence.',
     blueprint: { archetype: 'HIGHRISE', variant: 'podium', armor: 'heavy', seedNum: 2355 },
     loadout: { c4Charges: 5 },
     objectives: [

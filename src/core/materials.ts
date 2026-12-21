@@ -123,7 +123,7 @@ export const MATERIALS: Record<VoxelMaterial, MaterialSpec> = {
     hp: 255,
     density: 4.5,
     hardness: 1.0,
-    colorHex: 0x3b4d63,
+    colorHex: 0x8fb4d6,
     drillSpeedMultiplier: 0,
     destructible: true,
     blastResistant: true,

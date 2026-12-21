@@ -6,6 +6,7 @@ import {
   formatSeedCode,
   getActiveUpgrades,
   getLastMissionId,
+  getMissionRecord,
   getSettings,
   parseSeedCode,
   setLastMissionId,
@@ -13,7 +14,9 @@ import {
   type ArchetypeBuildOptions,
   type ArchetypeId,
   type GoalDef,
+  type GoalProgress,
   type LevelLoadout,
+  type MissionRecord,
   type VoxBinModuleData,
 } from '../core';
 import {
@@ -49,8 +52,10 @@ import {
   pwaController,
   setMissionInUrl,
   setSeedInUrl,
+  type PreviewResult,
 } from '../ui';
 import { LevelSession } from './levelSession';
+import { RegionMarkers } from './regionMarkers';
 import { createSceneSetup, type SceneSetup } from './sceneSetup';
 
 /**
@@ -66,6 +71,12 @@ export interface LevelLoadOptions {
   missionId?: string;
 }
 
+const ROMAN = ['0', 'I', 'II', 'III', 'IV', 'V', 'VI'];
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+}
+
 export interface UndermineDebugApi {
   getState: () => {
     ready: boolean;
@@ -79,6 +90,10 @@ export interface UndermineDebugApi {
     collapsedRatio: number;
     /** Campaign mission of the current level (null = free play). */
     missionId: string | null;
+    /** The start screen is orbiting the camera around the loaded structure. */
+    previewing: boolean;
+    /** The current level has been played (entered play at least once). */
+    levelTouched: boolean;
     activeDebris: number;
     activeTelegraphs: number;
     stars: number;
@@ -127,6 +142,7 @@ export class GameEngine {
   private hud!: HudController;
   private overlay!: OverlayController;
   private touchControls!: TouchControls;
+  private regionMarkers!: RegionMarkers;
 
   private modules: Record<string, VoxBinModuleData> = {};
   private currentGrid: VoxelGrid | null = null;
@@ -139,6 +155,20 @@ export class GameEngine {
   private c4BrokenFxCounter = 0;
   /** Resolved mission goals for the briefing UI (generating a level is not free). */
   private readonly missionGoalCache = new Map<string, GoalDef[]>();
+  /** Mission record when the current mission level was loaded (victory "new best" diff). */
+  private recordAtLoad: MissionRecord | undefined;
+  /** The current level has entered play at least once (a preview must not replace it silently). */
+  private levelTouched = false;
+
+  // Start-screen structure preview (establishing-shot orbit)
+  private previewActive = false;
+  private previewAngle = 0;
+  private previewStatic = false;
+  private readonly previewCenter = new THREE.Vector3();
+  private readonly previewSize = new THREE.Vector3(6, 6, 6);
+  private viewOffsetApplied = false;
+  /** Player FOV, restored when the preview (which uses a longer lens) ends. */
+  private playerFov: number | null = null;
 
   private ready = false;
   private disposed = false;
@@ -197,6 +227,8 @@ export class GameEngine {
     this.sceneSetup.scene.add(this.sparks.group);
     this.steelXRay = new XRayOverlay(0x7dd3fc);
     this.sceneSetup.scene.add(this.steelXRay.group);
+    this.regionMarkers = new RegionMarkers();
+    this.sceneSetup.scene.add(this.regionMarkers.group);
 
     this.audio = new AudioManager();
     this.hud = new HudController(this.hudContainer);
@@ -213,7 +245,10 @@ export class GameEngine {
           this.audio.playUiClick();
           this.startMission(missionId, true);
         },
-        getMissionGoals: (missionId) => this.getMissionGoals(missionId),
+        getMissionGoals: (missionId, allowGenerate) => this.getMissionGoals(missionId, allowGenerate),
+        getLiveGoals: () => this.session?.getGoalProgress() ?? null,
+        onPreviewMission: (missionId, force) => this.requestPreview(missionId, force),
+        onPreviewSeed: (seedCode, force) => this.requestSeedPreview(seedCode, force),
         onRetrySeed: () => {
           this.audio.unlock();
           this.audio.playUiClick();
@@ -235,7 +270,7 @@ export class GameEngine {
               this.currentLevel.config.archetype,
               true,
               missionId
-                ? { missionId, selectMissionId: missionId, tab: 'contracts' }
+                ? { missionId, selectMissionId: missionId, tab: 'campaign' }
                 : { missionId: null }
             );
           }
@@ -357,11 +392,11 @@ export class GameEngine {
           : getRecommendedMission(progress);
     }
     if (initialMission) {
-      this.startMission(initialMission.id, false);
+      this.startMission(initialMission.id, false, true);
       this.overlay.showStart(this.currentLevel!.config.seedCode, initialMission.blueprint.archetype, false, {
         missionId: initialMission.id,
         selectMissionId: initialMission.id,
-        tab: 'contracts',
+        tab: 'campaign',
       });
     } else {
       const initialSeed = urlSeed ? parseSeedCode(urlSeed).normalized : 'ARCH-4821';
@@ -484,7 +519,8 @@ export class GameEngine {
         this.fpsController.exitPointerLock();
         const stats = this.session?.getVictoryStats();
         if (stats) {
-          this.overlay.showVictory(stats);
+          this.hud.hideMissionCard();
+          this.overlay.showVictory({ ...stats, previousRecord: this.recordAtLoad });
         }
       }),
       gameEvents.on('audio:mute', (ev) => {
@@ -532,6 +568,9 @@ export class GameEngine {
         this.overlay.syncSettings(getSettings());
         return;
       }
+
+      // The start / campaign screen owns its own navigation (and may be showing a preview).
+      if ((e.code === 'KeyR' || e.code === 'KeyN') && this.overlay.getMode() === 'start') return;
 
       if (e.code === 'KeyR' && this.currentLevel) {
         this.audio.unlock();
@@ -628,7 +667,12 @@ export class GameEngine {
    * Loads (or reloads) a level. `levelOptions` pins the blueprint and issues the loadout;
    * omit it for free play. The options are remembered so Retry reloads the same level.
    */
-  loadSeed(seedCode: string, enterPlay: boolean, levelOptions?: LevelLoadOptions): void {
+  loadSeed(
+    seedCode: string,
+    enterPlay: boolean,
+    levelOptions?: LevelLoadOptions,
+    opts?: { preview?: boolean }
+  ): void {
     const generated = generateLevel(seedCode, this.modules, levelOptions?.build);
     if (levelOptions?.loadout) {
       generated.config.loadout = { ...levelOptions.loadout };
@@ -646,11 +690,16 @@ export class GameEngine {
     this.currentLevel = generated;
     this.currentGrid = generated.grid;
 
-    if (generated.config.missionId) {
-      setMissionInUrl(generated.config.missionId);
-    } else {
-      setSeedInUrl(generated.config.seedCode);
+    // A start-screen preview is not a deployment: leave the URL alone.
+    if (!opts?.preview) {
+      if (generated.config.missionId) {
+        setMissionInUrl(generated.config.missionId);
+      } else {
+        setSeedInUrl(generated.config.seedCode);
+      }
     }
+    this.levelTouched = false;
+    this.recordAtLoad = generated.config.missionId ? getMissionRecord(generated.config.missionId) : undefined;
 
     // Reset physics, FX, and mesher
     this.detachment.reset(this.currentGrid);
@@ -682,12 +731,201 @@ export class GameEngine {
     this.session = new LevelSession(generated);
     this.hud.setLevel(generated.config);
     this.hud.updateProgress(this.session.getHudProgress());
+    this.regionMarkers.setLevel(generated.grid, generated.config.regions, generated.config.goals);
+    if (this.previewActive) this.computePreviewBounds();
 
     gameEvents.emit('level:loaded', { config: generated.config });
 
     if (enterPlay) {
       this.resumePlay();
+      const mission = getMission(generated.config.missionId);
+      if (mission) this.showMissionCard(mission);
+    } else {
+      this.hud.hideMissionCard();
     }
+  }
+
+  private showMissionCard(mission: MissionDef): void {
+    const primary = this.currentLevel?.config.goals.find((g) => g.star === 1);
+    this.hud.showMissionCard({
+      kicker: `ACT ${ROMAN[mission.actIndex] ?? mission.actIndex} · ${mission.finale ? 'FINALE' : mission.index}`,
+      title: mission.title,
+      objective: primary?.label ?? '',
+      intel: mission.intel,
+    });
+  }
+
+  // ─── Start-screen structure preview ───────────────────────────────────────
+
+  /**
+   * Shows `missionId`'s structure behind the start screen (null = whatever level is loaded),
+   * orbiting the camera around it. Never records progress or starts timers: the level is
+   * loaded without entering play. A level that has been played is only replaced when
+   * `force` is set (the player confirmed abandoning the run).
+   */
+  /** Free Play tab: show a free-play seed behind the start screen (same rules as missions). */
+  requestSeedPreview(seedCode: string, force = false): PreviewResult {
+    const inProgress = this.levelTouched && !!this.session && !this.session.cleared;
+    const normalized = parseSeedCode(seedCode).normalized;
+    const cfg = this.currentLevel?.config;
+    const isCurrent = !!cfg && !cfg.missionId && cfg.seedCode === normalized;
+    if (isCurrent && !this.levelTouched) {
+      this.beginPreview();
+      return { status: 'ready', replacedRun: false };
+    }
+    if (inProgress && !force) {
+      this.previewActive = false;
+      return { status: isCurrent ? 'active_run' : 'blocked', replacedRun: false };
+    }
+    const replacedRun = this.levelTouched;
+    this.loadSeed(normalized, false, undefined, { preview: true });
+    this.beginPreview();
+    return { status: 'ready', replacedRun };
+  }
+
+  requestPreview(missionId: string | null, force = false): PreviewResult {
+    const inProgress = this.levelTouched && !!this.session && !this.session.cleared;
+    if (missionId === null) {
+      if (this.levelTouched || !this.currentLevel) {
+        this.previewActive = false;
+        return { status: 'active_run', replacedRun: false };
+      }
+      this.beginPreview();
+      return { status: 'ready', replacedRun: false };
+    }
+    const mission = getMission(missionId);
+    if (!mission) return { status: 'missing', replacedRun: false };
+    const isCurrent = this.getCurrentMissionId() === mission.id;
+    if (isCurrent && !this.levelTouched) {
+      this.beginPreview();
+      return { status: 'ready', replacedRun: false };
+    }
+    if (inProgress && !force) {
+      this.previewActive = false;
+      return { status: isCurrent ? 'active_run' : 'blocked', replacedRun: false };
+    }
+    const replacedRun = this.levelTouched;
+    this.startMission(mission.id, false, true);
+    this.beginPreview();
+    return { status: 'ready', replacedRun };
+  }
+
+  private beginPreview(): void {
+    if (!this.previewActive) {
+      this.previewAngle = 0.42;
+    }
+    this.previewActive = true;
+    this.previewStatic = prefersReducedMotion();
+    if (this.previewStatic) this.previewAngle = 0.62;
+    this.computePreviewBounds();
+  }
+
+  /** Bounds of the structure (solid, non-bedrock voxels) in world space. */
+  private computePreviewBounds(): void {
+    const grid = this.currentGrid;
+    if (!grid) return;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    let z1 = -Infinity;
+    const mats = grid.materials;
+    const w = grid.width;
+    const h = grid.height;
+    const d = grid.depth;
+    for (let y = 0; y < h; y++) {
+      for (let z = 0; z < d; z++) {
+        for (let x = 0; x < w; x++) {
+          const m = mats[grid.index(x, y, z)];
+          if (m === VoxelMaterial.Air || m === VoxelMaterial.Bedrock) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+          if (z < z0) z0 = z;
+          if (z > z1) z1 = z;
+        }
+      }
+    }
+    if (!Number.isFinite(x0)) {
+      this.previewCenter.set(0, 2, 0);
+      this.previewSize.set(6, 4, 6);
+      return;
+    }
+    const a = grid.voxelToWorld(x0, y0, z0);
+    const b = grid.voxelToWorld(x1, y1, z1);
+    this.previewCenter.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2);
+    this.previewSize.set(b[0] - a[0] + 0.3, b[1] - a[1] + 0.3, b[2] - a[2] + 0.3);
+  }
+
+  private endPreviewCamera(): void {
+    if (this.viewOffsetApplied) {
+      this.sceneSetup.camera.clearViewOffset();
+      this.viewOffsetApplied = false;
+    }
+    if (this.playerFov !== null) {
+      this.sceneSetup.camera.fov = this.playerFov;
+      this.sceneSetup.camera.updateProjectionMatrix();
+      this.playerFov = null;
+    }
+    this.drillViewmodel.root.visible = true;
+  }
+
+  /** Establishing shot: orbit (or a static 3/4 view) framed inside the overlay's preview window. */
+  private updatePreviewCamera(dt: number): void {
+    const camera = this.sceneSetup.camera;
+    const canvas = this.sceneSetup.renderer.domElement;
+    const cw = canvas.clientWidth || window.innerWidth;
+    const ch = canvas.clientHeight || window.innerHeight;
+    const rect = this.overlay.getPreviewRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    let px = 0;
+    let py = 0;
+    let pw = cw;
+    let ph = ch;
+    if (rect && rect.width > 40 && rect.height > 40) {
+      px = rect.left - canvasRect.left;
+      py = rect.top - canvasRect.top;
+      pw = rect.width;
+      ph = rect.height;
+    }
+
+    if (this.playerFov === null) {
+      // Longer lens for the establishing shot: less wide-angle distortion than the FPS view.
+      this.playerFov = camera.fov;
+      camera.fov = 50;
+      camera.updateProjectionMatrix();
+    }
+    if (!this.previewStatic) this.previewAngle += dt * 0.11;
+    const size = this.previewSize;
+    // Bounding sphere (the bbox corners are rarely all in view at once, so trim it a little).
+    const radius = 0.46 * Math.sqrt(size.x * size.x + size.y * size.y + size.z * size.z);
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const tanFit = Math.max(0.05, Math.min((tanV * ph) / ch, (tanV * pw) / ch));
+    const dist = Math.max(4, (radius / Math.sin(Math.atan(tanFit))) * 1.04);
+    const elev = THREE.MathUtils.degToRad(16);
+    let horiz = dist * Math.cos(elev);
+    let up = dist * Math.sin(elev);
+    if (horiz > 35) {
+      // Stay inside the quarry walls: trade distance for height.
+      horiz = 35;
+      up = Math.sqrt(Math.max(0, dist * dist - horiz * horiz));
+    }
+    const c = this.previewCenter;
+    const target = new THREE.Vector3(c.x, Math.max(0.8, c.y - size.y * 0.04), c.z);
+    camera.position.set(
+      c.x + Math.sin(this.previewAngle) * horiz,
+      Math.max(1.2, target.y + up),
+      c.z + Math.cos(this.previewAngle) * horiz
+    );
+    camera.lookAt(target);
+
+    const offX = cw / 2 - (px + pw / 2);
+    const offY = ch / 2 - (py + ph / 2);
+    camera.setViewOffset(cw, ch, offX, offY, cw, ch);
+    this.viewOffsetApplied = true;
+    this.drillViewmodel.root.visible = false;
   }
 
   /** Reloads the current seed with the same level options (Retry / [R]). */
@@ -714,12 +952,12 @@ export class GameEngine {
    * Starts a campaign mission by id. Lock state is the UI's job (the overlay only offers
    * unlocked missions); this loads whatever it is given. Returns false for an unknown id.
    */
-  startMission(missionId: string, enterPlay: boolean): boolean {
+  startMission(missionId: string, enterPlay: boolean, preview = false): boolean {
     const mission = getMission(missionId);
     if (!mission) return false;
     const seedCode = formatSeedCode(mission.blueprint.archetype, mission.blueprint.seedNum);
-    this.loadSeed(seedCode, enterPlay, GameEngine.missionLevelOptions(mission));
-    setLastMissionId(mission.id);
+    this.loadSeed(seedCode, enterPlay, GameEngine.missionLevelOptions(mission), { preview });
+    if (!preview) setLastMissionId(mission.id);
     return true;
   }
 
@@ -752,8 +990,11 @@ export class GameEngine {
     }
   }
 
-  /** Resolved objectives of a mission's level (cached; generates the level once if needed). */
-  private getMissionGoals(missionId: string): GoalDef[] | null {
+  /**
+   * Resolved objectives of a mission's level (cached). With `allowGenerate` false only cached /
+   * already-loaded goals are returned (no level generation on the UI thread).
+   */
+  private getMissionGoals(missionId: string, allowGenerate = true): GoalDef[] | null {
     const cached = this.missionGoalCache.get(missionId);
     if (cached) return cached;
     const mission = getMission(missionId);
@@ -763,6 +1004,7 @@ export class GameEngine {
       if (this.currentLevel && this.currentLevel.config.missionId === mission.id) {
         goals = this.currentLevel.config.goals;
       } else {
+        if (!allowGenerate) return null;
         const level = generateLevel(
           { archetype: mission.blueprint.archetype, seedNum: mission.blueprint.seedNum },
           this.modules,
@@ -928,6 +1170,9 @@ export class GameEngine {
 
   resumePlay(): void {
     this.audio.unlock();
+    this.levelTouched = true;
+    this.previewActive = false;
+    this.endPreviewCamera();
     if (this.session?.cleared) {
       this.session.sandboxContinue = true;
     }
@@ -1127,9 +1372,24 @@ export class GameEngine {
     if (this.hudUpdateAccum >= 0.08 && this.session) {
       this.hudUpdateAccum = 0;
       this.hud.updateProgress(this.session.getHudProgress());
+      if (this.regionMarkers.hasMarkers()) {
+        const session = this.session;
+        this.regionMarkers.update((id) => session.getPreservedPercent(id));
+      }
     }
 
-    // 7. Render
+    // 7. Start-screen preview camera (overrides the player view while the campaign screen is up)
+    if (this.overlay.getMode() === 'start') {
+      // The campaign screen leaves the 3D view uncovered: keep the in-play HUD out of it.
+      this.hud.setVisible(false);
+    }
+    if (this.previewActive && this.overlay.getMode() === 'start') {
+      this.updatePreviewCamera(rawDt);
+    } else if (this.viewOffsetApplied || this.playerFov !== null || !this.drillViewmodel.root.visible) {
+      this.endPreviewCamera();
+    }
+
+    // 8. Render
     this.sceneSetup.renderer.render(this.sceneSetup.scene, this.sceneSetup.camera);
   };
 
@@ -1146,6 +1406,8 @@ export class GameEngine {
         drilledCount: this.session?.drilledCount ?? 0,
         collapsedRatio: this.session?.collapsedRatio ?? 0,
         missionId: this.getCurrentMissionId(),
+        previewing: this.previewActive && this.overlay.getMode() === 'start',
+        levelTouched: this.levelTouched,
         activeDebris: this.detachment.getActiveBodies().length,
         activeTelegraphs: this.detachment.getActiveTelegraphs().length,
         stars: this.session?.starsEarned ?? 0,
@@ -1278,6 +1540,7 @@ export class GameEngine {
     this.particles.dispose();
     this.sparks.dispose();
     this.steelXRay.dispose();
+    this.regionMarkers.dispose();
     this.audio.dispose();
     this.hud.dispose();
     this.overlay.dispose();
