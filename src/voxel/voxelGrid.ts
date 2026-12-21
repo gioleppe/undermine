@@ -21,7 +21,21 @@ export interface StampModuleOptions {
 }
 
 export interface CarveSphereOptions {
+  /** Every destructible voxel in the sphere breaks outright (Bedrock is never damaged). */
   instantBreak?: boolean;
+  /**
+   * Armored Steel is immune to every carve unless this flag is set (only C4 sets it).
+   * When `coreRadiusM` is given, the flag only applies inside the core (breach) radius.
+   */
+  armorPiercing?: boolean;
+  /**
+   * Blast mode (C4): voxels within this radius of the centre break outright (Armored Steel
+   * too when `armorPiercing`); voxels between it and `radiusM` take `damageAmount` scaled by a
+   * linear falloff from 1 at the core edge down to `shellMinFactor` at `radiusM`.
+   */
+  coreRadiusM?: number;
+  /** Damage factor at the outer edge of the shock shell (default 0.15). */
+  shellMinFactor?: number;
 }
 
 export interface CarveSphereHit {
@@ -396,6 +410,13 @@ export class VoxelGrid {
     const maxZ = Math.min(this.depth - 1, cz + rVoxels);
     const rSq = radiusM * radiusM;
     const instantBreak = options?.instantBreak ?? false;
+    const armorPiercing = options?.armorPiercing ?? false;
+    const coreRadius = options?.coreRadiusM;
+    const blastMode = coreRadius !== undefined && coreRadius > 0;
+    const coreR = blastMode ? Math.min(coreRadius, radiusM) : 0;
+    const coreSq = coreR * coreR;
+    const shellSpan = Math.max(1e-4, radiusM - coreR);
+    const shellMin = Math.max(0, Math.min(1, options?.shellMinFactor ?? 0.15));
 
     for (let y = minY; y <= maxY; y++) {
       const py = this.originY + (y + 0.5) * VOXEL_SIZE;
@@ -412,15 +433,44 @@ export class VoxelGrid {
         for (let x = minX; x <= maxX; x++) {
           const px = this.originX + (x + 0.5) * VOXEL_SIZE;
           const dx = px - wx;
-          if (dx * dx + dyzSq > rSq) continue;
+          const dSq = dx * dx + dyzSq;
+          if (dSq > rSq) continue;
 
           const mat = this.get(x, y, z);
           if (mat === VoxelMaterial.Air) continue;
 
-          const amount =
-            instantBreak && mat !== VoxelMaterial.Bedrock
-              ? 255
-              : damageAmount;
+          let amount = damageAmount;
+          let breakNow = instantBreak;
+          let pierce = armorPiercing;
+          if (blastMode) {
+            if (dSq <= coreSq) {
+              breakNow = true;
+            } else {
+              pierce = false;
+              const t = (Math.sqrt(dSq) - coreR) / shellSpan;
+              amount = damageAmount * (1 - (1 - shellMin) * Math.min(1, Math.max(0, t)));
+            }
+          }
+
+          if (mat === VoxelMaterial.ArmoredSteel && !pierce) {
+            // Drill-proof / burst-proof: report the contact (for spark feedback) but deal no damage.
+            const steelIdx = this.index(x, y, z);
+            hits.push({
+              x,
+              y,
+              z,
+              material: mat,
+              broken: false,
+              hp: this.hp[steelIdx],
+              maxHp: MATERIALS[mat].hp,
+              worldPos: [px, py, pz],
+            });
+            continue;
+          }
+
+          if (breakNow && mat !== VoxelMaterial.Bedrock) {
+            amount = 255;
+          }
           const res = this.damage(x, y, z, amount);
           hits.push({
             x,

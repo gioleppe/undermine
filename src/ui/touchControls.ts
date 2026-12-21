@@ -1,4 +1,5 @@
 import { pwaController } from './pwa';
+import type { HudC4State } from './hud';
 
 const TOUCH_STYLE_ID = 'undermine-touch-controls-style';
 
@@ -669,13 +670,23 @@ export class TouchControls {
     btn.style.opacity = ready ? '1' : '0.45';
   }
 
-  setC4State(unlocked: boolean, available: number, planted: number): void {
-    this.c4Row.classList.toggle('is-visible', unlocked);
-    const avail = Math.max(0, Math.floor(available));
-    const count = Math.max(0, Math.floor(planted));
-    this.c4Btn.textContent = `C4 · ${avail}`;
-    this.c4Btn.classList.toggle('is-empty', avail <= 0);
-    this.detBtn.textContent = count > 0 ? `DET (${count})` : 'DET';
+  private lastC4Key = '';
+
+  setC4State(state: HudC4State): void {
+    const avail = Math.max(0, Math.floor(state.availableCharges));
+    const count = Math.max(0, Math.floor(state.plantedCount));
+    const total = Math.max(0, Math.floor(state.maxCharges));
+    const fixed = state.mode === 'fixed';
+    const firing = Boolean(state.sequenceActive);
+    const key = `${state.unlocked}|${avail}|${count}|${total}|${fixed}|${firing}`;
+    if (key === this.lastC4Key) return;
+    this.lastC4Key = key;
+
+    this.c4Row.classList.toggle('is-visible', state.unlocked);
+    // Fixed loadouts show "left/issued"; the free-play pack shows charges in hand.
+    this.c4Btn.textContent = fixed ? `C4 · ${avail}/${total}` : `C4 · ${avail}`;
+    this.c4Btn.classList.toggle('is-empty', avail <= 0 || firing);
+    this.detBtn.textContent = firing ? 'FIRING' : count > 0 ? `DET (${count})` : 'DET';
     this.detBtn.classList.toggle('is-armed', count > 0);
   }
 

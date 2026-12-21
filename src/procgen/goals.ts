@@ -12,6 +12,12 @@ const SURGICAL_RATIO_RANGE: Record<ArchetypeId, [number, number]> = {
   BRIDGE: [0.09, 0.15],
   TOWER: [0.08, 0.14],
   FORTRESS: [0.12, 0.20],
+  WATERTOWER: [0.07, 0.12],
+  CHIMNEY: [0.07, 0.12],
+  HIGHRISE: [0.09, 0.15],
+  DAM: [0.10, 0.16],
+  VAULT: [0.12, 0.20],
+  COOLER: [0.08, 0.14],
 };
 
 export function generateGoals(

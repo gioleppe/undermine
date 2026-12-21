@@ -84,10 +84,8 @@ export class AudioManager {
     this.unsubscribers.push(
       gameEvents.on('c4:planted', () => {
         this.playC4Plant();
-      }),
-      gameEvents.on('c4:detonated', () => {
-        this.playC4Detonate();
       })
+      // c4:detonated is voiced by GameEngine via playC4Detonate(intensity) (distance-scaled).
     );
   }
 
@@ -630,9 +628,15 @@ export class AudioManager {
     }
   }
 
-  /** Procedural C4 detonation: deep sub-bass boom + filtered noise blast + metallic crackle. */
-  playC4Detonate(): void {
+  /**
+   * C4 detonation: pitched-down burst blast + collapse thud sprites layered over a procedural
+   * sub-bass boom, noise blast and metallic crackle. `intensity` (0..1) scales with listener distance.
+   */
+  playC4Detonate(intensity = 1): void {
     if (this.disposed || this.muted || !this.ctx || !this.masterGain) return;
+    const k = Math.max(0.2, Math.min(1, intensity));
+    this.playSprite('burst_blast', { volume: 0.55 + k * 0.45, pitch: 0.62, pitchJitter: 0.05 });
+    this.playSprite('collapse_thud', { volume: 0.45 + k * 0.5, pitch: 0.74, pitchJitter: 0.04 });
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
@@ -649,7 +653,7 @@ export class AudioManager {
       subOsc.type = 'sine';
       subOsc.frequency.setValueAtTime(118, now);
       subOsc.frequency.exponentialRampToValueAtTime(28, now + 0.55);
-      subGain.gain.setValueAtTime(0.95, now);
+      subGain.gain.setValueAtTime(0.95 * k, now);
       subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
       subOsc.connect(subGain);
       subGain.connect(this.masterGain);
@@ -665,7 +669,7 @@ export class AudioManager {
       blastFilter.frequency.exponentialRampToValueAtTime(180, now + 0.9);
       blastFilter.Q.value = 0.85;
       const blastGain = ctx.createGain();
-      blastGain.gain.setValueAtTime(0.85, now);
+      blastGain.gain.setValueAtTime(0.85 * k, now);
       blastGain.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
       blastSrc.connect(blastFilter);
       blastFilter.connect(blastGain);
@@ -682,7 +686,7 @@ export class AudioManager {
       crackleFilter.frequency.exponentialRampToValueAtTime(950, now + 0.35);
       crackleFilter.Q.value = 2.6;
       const crackleGain = ctx.createGain();
-      crackleGain.gain.setValueAtTime(0.45, now);
+      crackleGain.gain.setValueAtTime(0.45 * k, now);
       crackleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
       crackleSrc.connect(crackleFilter);
       crackleFilter.connect(crackleGain);

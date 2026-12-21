@@ -336,6 +336,7 @@ export class DetachmentSystem {
             material: mat,
             worldPos: grid.voxelToWorld(vx, vy, vz),
             byPlayer: false,
+            cause: 'collapse',
           });
         }
       }
@@ -452,6 +453,7 @@ export class DetachmentSystem {
         debris.crushTerrainCooldown = 0.35;
         const crushRadius = Math.min(0.95, 0.38 + Math.cbrt(debris.voxelCount) * 0.08);
         const crushDamage = Math.min(180, 45 + debris.massKg * 1.6);
+        // Non-piercing carve: Armored Steel is immune to debris crush (only C4 breaches it).
         const hits = grid.carveSphere(wx, Math.max(0.25, wy - crushRadius * 0.45), wz, crushRadius, crushDamage);
         for (let h = 0; h < hits.length; h++) {
           const hit = hits[h];
@@ -464,6 +466,7 @@ export class DetachmentSystem {
               material: hit.material,
               worldPos: hit.worldPos,
               byPlayer: false,
+              cause: 'collapse',
             });
           }
         }
@@ -636,6 +639,45 @@ export class DetachmentSystem {
     }
 
     return [pushX, pushY, pushZ];
+  }
+
+  /**
+   * Pushes active debris bodies away from a blast centre (C4 shock wave).
+   * `strength` is a velocity change in m/s at the centre, falling off linearly to 0 at `radius`.
+   */
+  applyRadialImpulse(
+    center: [number, number, number],
+    radius: number,
+    strength: number
+  ): void {
+    if (radius <= 0 || strength <= 0) return;
+    const radiusSq = radius * radius;
+    for (let i = 0; i < this.bodies.length; i++) {
+      const debris = this.bodies[i];
+      const [bx, by, bz] = debris.getWorldPosition();
+      const dx = bx - center[0];
+      const dy = by - center[1];
+      const dz = bz - center[2];
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > radiusSq) continue;
+      const dist = Math.sqrt(distSq);
+      const falloff = 1 - dist / radius;
+      // Big slabs get nudged, small rubble gets thrown.
+      const dv = (strength * falloff) / (1 + debris.voxelCount / 400);
+      const inv = dist > 1e-3 ? 1 / dist : 0;
+      const nx = dx * inv;
+      const ny = dist > 1e-3 ? dy * inv : 1;
+      const nz = dz * inv;
+      const m = debris.massKg;
+      try {
+        debris.body.applyImpulse(
+          { x: nx * dv * m, y: (Math.max(0.25, ny) * dv + dv * 0.3) * m, z: nz * dv * m },
+          true
+        );
+      } catch {
+        // Body may have been removed this frame; ignore.
+      }
+    }
   }
 
   reset(grid?: VoxelGrid): void {

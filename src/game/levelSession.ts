@@ -6,6 +6,7 @@ import {
   type GoalProgress,
   type LevelConfig,
   type LevelMetrics,
+  type VoxelBreakCause,
 } from '../core';
 import type { GeneratedLevel } from '../procgen';
 import type { VoxelGrid } from '../voxel';
@@ -19,7 +20,14 @@ export class LevelSession {
   readonly playerSpawn: [number, number, number];
 
   elapsedSeconds = 0;
+  /** Voxels removed by Drill / Burst — the "Surgical drill" budget. */
   drilledCount = 0;
+  /** Voxels removed by C4. Count toward collapse %, never toward the drill budget. */
+  blastedCount = 0;
+  /** C4 charges detonated this level (for `charge_limit` goals). */
+  chargesUsed = 0;
+  /** Bursts fired this level (for `no_burst` goals). */
+  burstsUsed = 0;
   collapsedVoxels = 0;
   detachedVoxels = 0;
   largestDrop = 0;
@@ -57,7 +65,7 @@ export class LevelSession {
     // Count both settled/dropped debris mass and directly carved structural voxels
     const effective = Math.min(
       this.totalStructuralVoxels,
-      this.collapsedVoxels + this.drilledCount
+      this.collapsedVoxels + this.drilledCount + this.blastedCount
     );
     return effective / this.totalStructuralVoxels;
   }
@@ -93,11 +101,44 @@ export class LevelSession {
     return this.lastVictoryStats;
   }
 
+  /** Routes a `voxel:broken` event by cause. */
+  onVoxelBroken(cause: VoxelBreakCause, material?: VoxelMaterial): void {
+    if (cause === 'collapse') {
+      this.onVoxelBrokenByCollapse(material);
+    } else if (cause === 'c4') {
+      this.onVoxelBlasted(material);
+    } else {
+      this.onVoxelBrokenByPlayer(material);
+    }
+  }
+
+  /** Drill / Burst removal (counts toward the surgical budget). */
   onVoxelBrokenByPlayer(material?: VoxelMaterial): void {
+    if (material === VoxelMaterial.Air || material === VoxelMaterial.Bedrock) return;
     this.drilledCount++;
     if (material === VoxelMaterial.Keystone) {
       this.coresDropped++;
     }
+    this.evaluateGoals();
+  }
+
+  /** C4 removal (counts toward collapse %, not toward the surgical budget). */
+  onVoxelBlasted(material?: VoxelMaterial): void {
+    if (material === VoxelMaterial.Air || material === VoxelMaterial.Bedrock) return;
+    this.blastedCount++;
+    if (material === VoxelMaterial.Keystone) {
+      this.coresDropped++;
+    }
+    this.evaluateGoals();
+  }
+
+  onChargeDetonated(): void {
+    this.chargesUsed++;
+    this.evaluateGoals();
+  }
+
+  onBurstUsed(): void {
+    this.burstsUsed++;
     this.evaluateGoals();
   }
 
@@ -134,7 +175,10 @@ export class LevelSession {
       0,
       this.metrics.structuralVoxels - remainingStructural - uncountedActiveVoxels
     );
-    const expectedCollapsed = Math.max(0, totalAccountedMissing - this.drilledCount);
+    const expectedCollapsed = Math.max(
+      0,
+      totalAccountedMissing - this.drilledCount - this.blastedCount
+    );
     const expectedCoresDropped = Math.max(
       0,
       this.metrics.coreVoxels - remainingCores - uncountedActiveCores
@@ -237,6 +281,20 @@ export class LevelSession {
         case 'chain_reaction':
           current = this.maxChainCount;
           completed = this.maxChainCount >= goal.target;
+          break;
+        case 'charge_limit':
+          current = this.chargesUsed;
+          completed = primaryCompleted && this.chargesUsed <= goal.target;
+          break;
+        case 'no_burst':
+          current = this.burstsUsed;
+          completed = primaryCompleted && this.burstsUsed === 0;
+          break;
+        case 'preserve':
+          // TODO(preserve): measure the % of region `goal.regionId` (config.regions) still standing
+          // and complete when primaryCompleted && standing% >= goal.target. Implemented by another agent.
+          current = 0;
+          completed = false;
           break;
       }
 

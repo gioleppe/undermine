@@ -10,10 +10,16 @@ export interface HudProgressData {
 
 export interface HudC4State {
   unlocked: boolean;
+  /** 'fixed' = level loadout (pips, no recharge); 'recharge' = free-play pack. */
+  mode?: 'disabled' | 'recharge' | 'fixed';
   availableCharges: number;
   maxCharges: number;
   plantedCount: number;
+  /** Fixed loadouts: charges already detonated. */
+  spentCount?: number;
   rechargeProgress: number;
+  /** A detonation sequence is running. */
+  sequenceActive?: boolean;
 }
 
 export type ToastAccent = 'amber' | 'green' | 'red';
@@ -401,6 +407,44 @@ const HUD_CSS = `
   }
 }
 
+.um-c4-pips {
+  display: none;
+  gap: 4px;
+  align-items: center;
+}
+
+.um-c4-pips.is-visible {
+  display: flex;
+}
+
+.um-c4-pip {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  border: 1px solid rgba(156, 163, 175, 0.45);
+  background: transparent;
+}
+
+.um-c4-pip.is-ready {
+  background: #f59e0b;
+  border-color: #fde68a;
+}
+
+.um-c4-pip.is-planted {
+  background: #dc2626;
+  border-color: #fca5a5;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.8);
+}
+
+.um-c4-pip.is-spent {
+  background: rgba(55, 65, 81, 0.6);
+  border-color: rgba(107, 114, 128, 0.5);
+}
+
+.um-c4-track.is-hidden {
+  display: none;
+}
+
 .um-c4-track {
   width: 100%;
   height: 4px;
@@ -487,6 +531,9 @@ export class HudController {
   private c4PillEl: HTMLElement | null = null;
   private c4DetonateEl: HTMLElement | null = null;
   private c4FillEl: HTMLElement | null = null;
+  private c4PipsEl: HTMLElement | null = null;
+  private c4TrackEl: HTMLElement | null = null;
+  private lastC4PipsKey = '';
   private toastEl: HTMLElement | null = null;
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -536,7 +583,8 @@ export class HudController {
             <span class="um-c4-pill" data-role="c4-pill">[G] C4 0/0</span>
             <span class="um-c4-detonate" data-role="c4-detonate">[X] DETONATE (0)</span>
           </div>
-          <div class="um-c4-track">
+          <div class="um-c4-pips" data-role="c4-pips"></div>
+          <div class="um-c4-track" data-role="c4-track">
             <div class="um-c4-fill" data-role="c4-fill"></div>
           </div>
         </div>
@@ -592,6 +640,8 @@ export class HudController {
     this.c4PillEl = root.querySelector('[data-role="c4-pill"]');
     this.c4DetonateEl = root.querySelector('[data-role="c4-detonate"]');
     this.c4FillEl = root.querySelector('[data-role="c4-fill"]');
+    this.c4PipsEl = root.querySelector('[data-role="c4-pips"]');
+    this.c4TrackEl = root.querySelector('[data-role="c4-track"]');
     this.toastEl = root.querySelector('[data-role="toast"]');
 
     this.setMuted(this.muted);
@@ -650,23 +700,47 @@ export class HudController {
   setC4State(state: HudC4State): void {
     const unlockedChanged = this.c4Unlocked !== state.unlocked;
     this.c4Unlocked = state.unlocked;
+    const fixed = state.mode === 'fixed';
+    const avail = Math.max(0, Math.floor(state.availableCharges));
+    const max = Math.max(0, Math.floor(state.maxCharges));
+    const planted = Math.max(0, Math.floor(state.plantedCount));
+    const spent = Math.max(0, Math.floor(state.spentCount ?? 0));
+    const firing = Boolean(state.sequenceActive);
+
     if (this.c4WidgetEl) {
       this.c4WidgetEl.classList.toggle('is-visible', state.unlocked);
     }
     if (this.c4PillEl) {
-      const avail = Math.max(0, Math.floor(state.availableCharges));
-      const max = Math.max(0, Math.floor(state.maxCharges));
-      this.c4PillEl.textContent = `[G] C4 ${avail}/${max}`;
+      this.c4PillEl.textContent = fixed ? `[G] C4 ${avail} LEFT` : `[G] C4 ${avail}/${max}`;
     }
     if (this.c4DetonateEl) {
-      const planted = Math.max(0, Math.floor(state.plantedCount));
       this.c4DetonateEl.classList.toggle('is-visible', state.unlocked && planted > 0);
-      this.c4DetonateEl.textContent = `[X] DETONATE (${planted})`;
+      this.c4DetonateEl.textContent = firing ? 'FIRING…' : `[X] DETONATE (${planted})`;
     }
-    if (this.c4FillEl) {
+    if (this.c4TrackEl) {
+      this.c4TrackEl.classList.toggle('is-hidden', fixed);
+    }
+    if (this.c4FillEl && !fixed) {
       const full = state.availableCharges >= state.maxCharges;
       const pct = full ? 100 : Math.max(0, Math.min(100, state.rechargeProgress * 100));
       this.c4FillEl.style.width = `${pct.toFixed(1)}%`;
+    }
+    if (this.c4PipsEl) {
+      // Fixed loadouts: one pip per issued charge — ready / planted / spent.
+      const key = fixed ? `${avail}|${planted}|${spent}|${max}` : '';
+      if (key !== this.lastC4PipsKey) {
+        this.lastC4PipsKey = key;
+        this.c4PipsEl.classList.toggle('is-visible', fixed);
+        this.c4PipsEl.textContent = '';
+        if (fixed) {
+          for (let i = 0; i < max; i++) {
+            const pip = document.createElement('span');
+            const cls = i < spent ? 'is-spent' : i < spent + planted ? 'is-planted' : 'is-ready';
+            pip.className = `um-c4-pip ${cls}`;
+            this.c4PipsEl.appendChild(pip);
+          }
+        }
+      }
     }
     if (unlockedChanged && this.lastAimedMaterial === VoxelMaterial.ArmoredSteel) {
       this.renderMaterialBadge(this.lastAimedMaterial);
@@ -684,9 +758,7 @@ export class HudController {
 
     const color = getMaterialRingColor(material);
     if (material === VoxelMaterial.ArmoredSteel) {
-      this.materialBadgeEl.textContent = this.c4Unlocked
-        ? 'ARMORED STEEL · USE C4'
-        : 'ARMORED STEEL · UNLOCK C4';
+      this.materialBadgeEl.textContent = 'ARMORED · C4 ONLY';
     } else {
       const spec = MATERIALS[material];
       const suffix = spec && !spec.destructible ? ' [INDESTRUCTIBLE]' : '';

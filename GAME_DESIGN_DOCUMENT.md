@@ -117,3 +117,142 @@ Each generated seed derives **3 fair, measurable stars** from its actual generat
 5. Undercutting any generated structure triggers stress telegraph → detachment → Rapier3D rigid-body tumble & impact shatter.
 6. Validation guarantees every tested seed (test ≥ 50 seeds per archetype in headless Node unit tests) is initially stable, reachable, and within voxel budget.
 7. Zero console errors or uncaught exceptions in browser playthrough; playable FPS in a desktop browser.
+
+---
+
+# Campaign Update (v2)
+
+## 10. Structures v2 — Blueprints, Variants & Armor
+Every structure is built from a **blueprint** = `archetype` + `variant` + `armor` + `seed`.
+Free play rolls variant/armor from the seed; campaign missions pin them (`ArchetypeBuildOptions`).
+
+| Archetype | Variants | Demolition lesson |
+|---|---|---|
+| `ARCH` | single · paired · stacked | Keystones and piers |
+| `PAVILION` | colonnade · temple · rotunda | Column grids, slab drops |
+| `BUNKER` | rectangular · l_shape · citadel_slab | Bypassing rebar cages |
+| `BRIDGE` | viaduct · fortified · aqueduct | Pier-by-pier chain reactions |
+| `TOWER` | campanile · spire · silo | Tall masonry, cantilevers |
+| `FORTRESS` | gatehouse · keep · redoubt | Layered armored works |
+| `WATERTOWER` | fourleg · stem · standpipe | Top-heavy mass on slender legs |
+| `CHIMNEY` | stack · twin · kiln | Notch-and-fell a tall stack |
+| `HIGHRISE` | office · carpark · podium | Progressive floor-by-floor collapse |
+| `DAM` | buttress · arch · spillway | Wide walls, buttress removal |
+| `VAULT` | strongroom · reactor · magazine | Armored shells, C4 breaching |
+| `COOLER` | hyperboloid · twin · forced | Thin shells on leg rings |
+
+**Armor levels** (Armored Steel is *drill-proof* — see §11):
+- `none` — no Armored Steel. Used before the player owns C4.
+- `light` — armored collars/bands that can be bypassed with the drill; C4 is a shortcut.
+- `heavy` — primary load-path members carry Armored Steel spines/jackets. The structure
+  cannot be brought down without C4. Free play never rolls `heavy`.
+
+**Regions:** builders may report semantic `LevelRegion`s (voxel AABBs): `preserve` (an annex,
+pump house, second span… that a mission may ask to keep standing) and `target`.
+
+## 11. C4 v2 — A Scarce, Decisive Tool
+C4 is no longer a recharging "bigger burst". It is the **only** way through Armored Steel and a
+**limited per-level loadout** the player has to plan around.
+
+- **Loadout:** each campaign mission issues a fixed number of charges (`LevelLoadout.c4Charges`),
+  no recharge. Free play keeps a recharging pack once C4 is unlocked.
+- **Armored Steel is drill-proof and burst-proof.** Drill/Burst only spark on it; the HUD says
+  `ARMORED · C4 ONLY`. In the stress model a steel voxel is worth ~10 concrete voxels, so steel
+  spines keep a structure up after all the concrete around them is gone; they only shear when
+  overloaded — i.e. once enough sibling spines have been blasted. Finding the minimum set of
+  spines to cut is the C4 puzzle.
+- **Blast model:** an inner *breach* radius destroys everything (including Armored Steel);
+  an outer *shock* shell cracks/weakens ordinary materials with distance falloff.
+- **Sequenced detonation:** charges fire in the order they were planted, a beat apart, so the
+  player choreographs a collapse (and can earn Chain Reaction).
+- **Blast is not drilling:** voxels removed by C4 count toward collapse %, never toward the
+  Surgical drill budget. Charges *used* are tracked for `charge_limit` goals.
+- **Readability:** planted charges show their breach radius; the HUD shows charge pips
+  (ready / planted / spent).
+- **Upgrades:** *Shaped C4* → +1 charge in every loadout and a larger breach radius.
+  *Tectonic Resonator* → larger shock shell.
+
+## 12. Campaign Structure
+Five **Acts** (sites), each with five missions and a finale (30 missions). Each mission is authored:
+title, site, briefing, pinned blueprint, loadout, three authored objectives, optional tool reward.
+- Missions unlock in order inside an act; the finale needs **8★** from the act's first five missions;
+  clearing a finale opens the next act.
+- Tools are **awarded by missions** (not by a star grind) so the next mission can teach them.
+- New objective types: `charge_limit` (clear with ≤ N charges), `preserve` (keep ≥ X% of a marked
+  sub-structure standing), `no_burst`.
+
+## 13. Campaign Missions (authored)
+Legend — **P**: primary objective (clears the mission, ★). **★★ / ★★★**: bonus objectives.
+`C4 n` = charges issued (Shaped C4 adds one). Armor `–` = none. Numeric targets (drill budgets,
+mega-drop sizes, par times) are calibrated per mission from the generated structure and proven
+reachable by the headless solvability test.
+
+### Act I — Ridgeline Quarry · *"Learn the rock."*
+Tools: drill + burst. No steel anywhere.
+
+| # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
+|---|---|---|---|---|---|---|---|
+| 1 | First Cut | ARCH single – | – | Drop the keystone | Surgical | Par time | |
+| 2 | Twin Spans | ARCH paired – | – | Collapse 60% | Surgical | Chain ×2 | |
+| 3 | The Colonnade | PAVILION colonnade – | – | Collapse 65% | Surgical | Mega-drop | **Carbide Bit** |
+| 4 | High Water | WATERTOWER fourleg – | – | Drop the tank cores | Preserve the Pump House | Surgical | |
+| 5 | Stacked Deck | ARCH stacked – | – | Collapse 70% | No burst | Par time | |
+| 6 | **Quarry Temple** (finale) | PAVILION temple – | – | Collapse 70% | Surgical | Chain ×3 | **Load Scanner** |
+
+### Act II — The Old Waterworks · *"Tall things fall."*
+Rebar appears; the scanner finds the soft seams.
+
+| # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
+|---|---|---|---|---|---|---|---|
+| 1 | Soft Seams | BRIDGE aqueduct – | – | Collapse 60% | Surgical (tight) | Chain ×2 | |
+| 2 | The Old Stack | CHIMNEY stack – | – | Drop the cap cores | Preserve the Workshop | Mega-drop | |
+| 3 | Bell Tower | TOWER campanile – | – | Drop the cores | Surgical | Par time | **Seismic Charge** |
+| 4 | The Mushroom | WATERTOWER stem – | – | Collapse 65% | No burst | Mega-drop | |
+| 5 | Buttress Line | DAM buttress – | – | Collapse 60% | Preserve the Powerhouse | Chain ×3 | |
+| 6 | **Gorge Viaduct** (finale) | BRIDGE viaduct – | – | Collapse 70% | Surgical | Chain ×3 | **C4 Demolition Pack** |
+
+### Act III — The Ironworks · *"Steel doesn't drill."*
+C4 arrives. Light armor can still be bypassed; heavy armor cannot.
+
+| # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
+|---|---|---|---|---|---|---|---|
+| 1 | Blast Door | VAULT strongroom light | 3 | Drop the bullion cores | ≤ 1 charge | Surgical | |
+| 2 | Rebar Cage | BUNKER rectangular light | 2 | Collapse 60% | Surgical | Par time | |
+| 3 | Spine | WATERTOWER standpipe heavy | 4 | Drop the tank cores | ≤ 3 charges | Mega-drop | **Overdrive Hammer** |
+| 4 | Twin Stacks | CHIMNEY twin light | 2 | Drop the east stack cores | Preserve the West Stack | ≤ 1 charge | |
+| 5 | Parking Level | HIGHRISE carpark heavy | 5 | Collapse 60% | ≤ 4 charges | Chain ×3 | |
+| 6 | **Kiln No. 4** (finale) | CHIMNEY kiln heavy | 4 | Collapse 65% | ≤ 3 charges | Par time | **Shaped C4** |
+
+### Act IV — Harbor Citadel · *"Combined arms."*
+
+| # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
+|---|---|---|---|---|---|---|---|
+| 1 | Iron Gatehouse | FORTRESS gatehouse light | 3 | Collapse 55% | Surgical | ≤ 2 charges | |
+| 2 | Powder Magazine | VAULT magazine heavy | 4 | Drop the cores | ≤ 3 charges | Chain ×3 | |
+| 3 | Spillway | DAM spillway heavy | 4 | Collapse 60% | No burst | Mega-drop | |
+| 4 | Draft Cells | COOLER forced light | 2 | Drop the fan cores | Surgical | Par time | |
+| 5 | Citadel Slab | BUNKER citadel_slab heavy | 4 | Collapse 60% | ≤ 3 charges | Mega-drop | |
+| 6 | **Bastion Keep** (finale) | FORTRESS keep heavy | 5 | Drop the cores | ≤ 4 charges | Par time | **Tectonic Resonator** |
+
+### Act V — Meridian Power Station · *"Showpieces."*
+
+| # | Mission | Blueprint | C4 | P | ★★ | ★★★ | Reward |
+|---|---|---|---|---|---|---|---|
+| 1 | Office Block | HIGHRISE office heavy | 5 | Collapse 65% | Preserve the Lobby Pavilion | ≤ 4 charges | |
+| 2 | Arch Dam | DAM arch heavy | 4 | Collapse 60% | ≤ 3 charges | Mega-drop | |
+| 3 | Twin Coolers | COOLER twin heavy | 4 | Drop Tower A's cores | Preserve Tower B | ≤ 3 charges | |
+| 4 | Containment | VAULT reactor heavy | 4 | Drop the core vessel | ≤ 3 charges | Par time | |
+| 5 | Podium Tower | HIGHRISE podium heavy | 5 | Collapse 65% | Chain ×3 | Surgical | |
+| 6 | **The Hyperboloid** (finale) | COOLER hyperboloid heavy | 5 | Collapse 75% | ≤ 4 charges | Mega-drop | Master Demolitionist rank |
+
+### Progression rules
+- Inside an act, mission *n* unlocks when mission *n−1* is cleared. The finale additionally needs
+  **8★** from the act's first five missions. Clearing a finale unlocks the next act.
+- Tool rewards are granted on first clear of the rewarding mission and are permanent. The
+  **C4 Demolition Pack** upgrade enables the recharging pack in Free Play; in missions the issued
+  loadout always decides how many charges are available.
+- Ranks by total campaign stars: Apprentice (0) · Driller (15) · Blaster (35) · Foreman (55) ·
+  Engineer (75) · Master Demolitionist (90 = all stars).
+- Legacy saves: stars earned on the old seed contracts grandfather the upgrades they had already
+  unlocked; campaign missions start fresh.
+- Free Play keeps the seeded sandbox with all twelve archetypes and seed-derived objectives.

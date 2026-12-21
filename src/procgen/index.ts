@@ -1,7 +1,6 @@
-export {
-  buildArchArchetype,
-  type ArchetypeBuildResult,
-} from './archetypes/arch';
+export { buildArchArchetype } from './archetypes/arch';
+export type { ArchetypeBuildResult, ArchetypeBuilder } from './archetypes/common';
+export { ARCHETYPE_BUILDERS } from './registry';
 export { buildPavilionArchetype } from './archetypes/pavilion';
 export { buildBunkerArchetype } from './archetypes/bunker';
 export { buildBridgeArchetype } from './archetypes/bridge';

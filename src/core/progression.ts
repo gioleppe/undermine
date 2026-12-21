@@ -34,7 +34,7 @@ export const UPGRADE_DEFS: readonly UpgradeDef[] = [
     id: 'carbideBit',
     name: 'Carbide Bit',
     requiredStars: 4,
-    summary: '+50% drill speed on Concrete & Rebar, scratches Armored Steel',
+    summary: '+45% drill speed on Concrete & Rebar',
   },
   {
     id: 'seismicCharge',
@@ -46,13 +46,13 @@ export const UPGRADE_DEFS: readonly UpgradeDef[] = [
     id: 'structuralScanner',
     name: 'Load Scanner',
     requiredStars: 14,
-    summary: 'Press [Q] / SCAN to highlight weak sandstone & load paths',
+    summary: 'Press [Q] / SCAN to highlight weak sandstone, keystones & hidden Armored Steel',
   },
   {
     id: 'c4Charges',
     name: 'C4 Demolition Pack',
     requiredStars: 20,
-    summary: '[G]/C4 plants remote charges (max 3), [X]/DET blasts through Armored Steel & Rebar',
+    summary: '[G]/C4 plants charges, [X]/DET fires them in order — the only way through Armored Steel',
   },
   {
     id: 'overdriveHammer',
@@ -64,13 +64,13 @@ export const UPGRADE_DEFS: readonly UpgradeDef[] = [
     id: 'shapedC4',
     name: 'Shaped C4 Charges',
     requiredStars: 35,
-    summary: '+40% C4 blast radius, 4 max charges, faster recharge',
+    summary: '+30% C4 breach radius, +1 charge per loadout, faster recharge',
   },
   {
     id: 'tectonicResonator',
     name: 'Tectonic Resonator',
     requiredStars: 44,
-    summary: 'Burst & C4 blasts trigger wider shockwaves & heavy structural fractures',
+    summary: 'Bigger, harder Burst & a wider C4 shock shell',
   },
 ];
 

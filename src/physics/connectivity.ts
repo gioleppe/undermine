@@ -55,6 +55,8 @@ export interface StructuralStressResult {
  * - Intact bunker perimeter walls (~420 neck, ~8400 upper): 0.40 (> 0.08)
  * - Sandstone is weaker (6.0×) so soft strata undercut cleanly.
  * - Rebar is much stronger (15.0×) encouraging bypass drilling.
+ * - Armored Steel (40.0×) is drill-proof; a steel spine carries ~10 concrete voxels per voxel
+ *   and only shears when overloaded (i.e. after enough sibling spines were blasted with C4).
  */
 const MATERIAL_STRENGTH_FACTOR = new Float32Array([
   0.0,  // Air
@@ -64,12 +66,13 @@ const MATERIAL_STRENGTH_FACTOR = new Float32Array([
   9.6,  // Stone
   15.0, // Rebar
   8.0,  // Keystone
+  40.0, // ArmoredSteel (~10x a concrete voxel: a 2x2 steel spine carries a whole pier's load)
 ]);
 
 const MIN_SUPPORTED_VOXELS_FOR_STRESS = 18;
 const MAX_NECK_VOXELS_FULL_FRACTURE = 48;
 const MIN_FAILURE_SEPARATION_M = 0.6;
-const NUM_MATERIALS = 7;
+const NUM_MATERIALS = 8;
 
 // Reusable module-level scratch buffers to eliminate per-call allocations.
 let scratchCapacity = 0;

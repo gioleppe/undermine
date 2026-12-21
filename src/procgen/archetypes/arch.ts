@@ -9,11 +9,8 @@ import {
 } from '../../core';
 import { VoxelGrid } from '../../voxel/voxelGrid';
 
-export interface ArchetypeBuildResult {
-  grid: VoxelGrid;
-  loadZones: Array<[number, number, number]>;
-  playerSpawn: [number, number, number];
-}
+import type { ArchetypeBuildResult } from './common';
+export type { ArchetypeBuildResult } from './common';
 
 function clampGridSize(x: number, y: number, z: number): [number, number, number] {
   return [

@@ -4,6 +4,7 @@ import {
   VoxelMaterial,
   formatSeedCode,
   parseSeedCode,
+  type ArchetypeBuildOptions,
   type ArchetypeId,
   type LevelConfig,
   type LevelMetrics,
@@ -11,12 +12,8 @@ import {
 } from '../core';
 import { VoxelGrid } from '../voxel/voxelGrid';
 import { findConnectivity } from '../physics/connectivity';
-import { buildArchArchetype, type ArchetypeBuildResult } from './archetypes/arch';
-import { buildPavilionArchetype } from './archetypes/pavilion';
-import { buildBunkerArchetype } from './archetypes/bunker';
-import { buildBridgeArchetype } from './archetypes/bridge';
-import { buildTowerArchetype } from './archetypes/tower';
-import { buildFortressArchetype } from './archetypes/fortress';
+import type { ArchetypeBuildResult } from './archetypes/common';
+import { ARCHETYPE_BUILDERS } from './registry';
 import { generateGoals } from './goals';
 import { validateLevel } from './validator';
 
@@ -30,27 +27,6 @@ export interface GeneratedLevel {
 }
 
 const MAX_ATTEMPTS = 10;
-
-function runArchetypeBuilder(
-  archetype: ArchetypeId,
-  rng: SeededRng,
-  modules: Record<string, VoxBinModuleData>
-): ArchetypeBuildResult {
-  switch (archetype) {
-    case 'ARCH':
-      return buildArchArchetype(rng, modules);
-    case 'PAVILION':
-      return buildPavilionArchetype(rng, modules);
-    case 'BUNKER':
-      return buildBunkerArchetype(rng, modules);
-    case 'BRIDGE':
-      return buildBridgeArchetype(rng, modules);
-    case 'TOWER':
-      return buildTowerArchetype(rng, modules);
-    case 'FORTRESS':
-      return buildFortressArchetype(rng, modules);
-  }
-}
 
 /**
  * Best-effort deterministic patch pass when a build fails validation:
@@ -88,7 +64,8 @@ function patchGrid(grid: VoxelGrid): void {
 
 export function generateLevel(
   seedInput: string | { archetype: ArchetypeId; seedNum: number },
-  modules: Record<string, VoxBinModuleData>
+  modules: Record<string, VoxBinModuleData>,
+  options?: ArchetypeBuildOptions
 ): GeneratedLevel {
   const archetype: ArchetypeId =
     typeof seedInput === 'string'
@@ -106,7 +83,7 @@ export function generateLevel(
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const attemptSeed = attempt === 1 ? seedCode : `${seedCode}:retry:${attempt}`;
     const rng = new SeededRng(attemptSeed);
-    const built = runArchetypeBuilder(archetype, rng, modules);
+    const built = ARCHETYPE_BUILDERS[archetype](rng, modules, options);
     let validation = validateLevel(built.grid, built.loadZones);
 
     if (!validation.valid) {
@@ -128,6 +105,9 @@ export function generateLevel(
         height: built.grid.height,
         depth: built.grid.depth,
         goals,
+        variant: built.variant,
+        armor: built.armor,
+        regions: built.regions,
       };
       return {
         config,

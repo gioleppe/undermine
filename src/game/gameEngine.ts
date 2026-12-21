@@ -7,14 +7,22 @@ import {
   getSettings,
   parseSeedCode,
   updateSettings,
+  type ArchetypeBuildOptions,
   type ArchetypeId,
+  type LevelLoadout,
   type VoxBinModuleData,
 } from '../core';
 import { loadVoxBinCatalog, VoxelChunkMeshManager, VoxelGrid } from '../voxel';
 import { DetachmentSystem, RapierPhysicsWorld } from '../physics';
 import { generateLevel, type GeneratedLevel } from '../procgen';
-import { C4System, DrillActions, DrillViewmodel, FpsController } from '../player';
-import { CameraShake, ParticleSystem, SparkSystem } from '../fx';
+import {
+  C4System,
+  DrillActions,
+  DrillViewmodel,
+  FpsController,
+  type C4State,
+} from '../player';
+import { CameraShake, ParticleSystem, SparkSystem, XRayOverlay } from '../fx';
 import { AudioManager } from '../audio';
 import {
   HudController,
@@ -28,6 +36,19 @@ import {
 } from '../ui';
 import { LevelSession } from './levelSession';
 import { createSceneSetup, type SceneSetup } from './sceneSetup';
+
+/**
+ * Per-level options a caller (e.g. the campaign) can pin when loading a seed.
+ * Remembered by the engine so Retry / [R] reloads the same level with the same options.
+ */
+export interface LevelLoadOptions {
+  /** Pinned blueprint options (variant / armor) passed to `generateLevel`. */
+  build?: ArchetypeBuildOptions;
+  /** Tools issued for the level (stored on `config.loadout`). undefined = free-play defaults. */
+  loadout?: LevelLoadout;
+  /** Campaign mission id (stored on `config.missionId`). */
+  missionId?: string;
+}
 
 export interface UndermineDebugApi {
   getState: () => {
@@ -44,9 +65,15 @@ export interface UndermineDebugApi {
     activeTelegraphs: number;
     stars: number;
     cleared: boolean;
+    blastedCount: number;
+    chargesUsed: number;
+    burstsUsed: number;
+    c4: C4State;
   };
   startPlay: () => void;
-  loadSeed: (seedCode: string) => void;
+  loadSeed: (seedCode: string, levelOptions?: LevelLoadOptions) => void;
+  /** Sets the current level's C4 loadout (number = fixed charges, null = free play). Reloads nothing. */
+  setC4Loadout: (charges: number | null) => void;
   triggerTestDrill: (steps?: number) => { broken: number; detached: number };
   triggerTestBurst: () => { broken: number };
   triggerUndercutCollapse: () => { detachedClusters: number; activeDebris: number };
@@ -75,6 +102,7 @@ export class GameEngine {
   private particles!: ParticleSystem;
   private sparks!: SparkSystem;
   private cameraShake!: CameraShake;
+  private steelXRay!: XRayOverlay;
   private audio!: AudioManager;
   private hud!: HudController;
   private overlay!: OverlayController;
@@ -84,6 +112,11 @@ export class GameEngine {
   private currentGrid: VoxelGrid | null = null;
   private currentLevel: GeneratedLevel | null = null;
   private session: LevelSession | null = null;
+  /** Options of the level currently loaded (re-used by Retry / [R]). */
+  private lastLevelOptions: LevelLoadOptions | undefined;
+  /** Blast waiting for its detachment pass, so freshly cut debris also gets pushed. */
+  private pendingBlastImpulse: { pos: [number, number, number]; radius: number } | null = null;
+  private c4BrokenFxCounter = 0;
 
   private ready = false;
   private disposed = false;
@@ -140,6 +173,8 @@ export class GameEngine {
     this.cameraShake = new CameraShake();
     this.sceneSetup.scene.add(this.particles.group);
     this.sceneSetup.scene.add(this.sparks.group);
+    this.steelXRay = new XRayOverlay(0x7dd3fc);
+    this.sceneSetup.scene.add(this.steelXRay.group);
 
     this.audio = new AudioManager();
     this.hud = new HudController(this.hudContainer);
@@ -154,9 +189,7 @@ export class GameEngine {
         onRetrySeed: () => {
           this.audio.unlock();
           this.audio.playUiClick();
-          if (this.currentLevel) {
-            this.loadSeed(this.currentLevel.config.seedCode, true);
-          }
+          this.reloadCurrentLevel(true);
         },
         onNextSeed: (archetype) => {
           this.audio.unlock();
@@ -224,9 +257,7 @@ export class GameEngine {
         },
         onReset: () => {
           this.audio.playUiClick();
-          if (this.currentLevel) {
-            this.loadSeed(this.currentLevel.config.seedCode, true);
-          }
+          this.reloadCurrentLevel(true);
         },
         onNextSeed: () => {
           this.audio.playUiClick();
@@ -303,19 +334,22 @@ export class GameEngine {
       }),
       gameEvents.on('voxel:broken', (ev) => {
         const spec = MATERIALS[ev.material];
-        this.particles.spawnVoxelChips(ev.worldPos, ev.material, 5, 1.0);
-        this.particles.spawnDustPuff(ev.worldPos, spec.colorHex, 2, 0.7);
-        if (spec.sparks) {
-          this.sparks.spawnSparks(ev.worldPos, [0, 1, 0], 10, 0xfff0aa);
+        // A C4 blast breaks up to ~1-2k voxels at once: only every 4th spawns FX.
+        const spawnFx = ev.cause !== 'c4' || this.c4BrokenFxCounter++ % 4 === 0;
+        if (spawnFx) {
+          this.particles.spawnVoxelChips(ev.worldPos, ev.material, ev.cause === 'c4' ? 3 : 5, ev.cause === 'c4' ? 1.6 : 1.0);
+          this.particles.spawnDustPuff(ev.worldPos, spec.colorHex, 2, 0.7);
+          if (spec.sparks) {
+            this.sparks.spawnSparks(ev.worldPos, [0, 1, 0], 10, 0xfff0aa);
+          }
         }
+        this.session?.onVoxelBroken(ev.cause, ev.material);
         if (ev.byPlayer) {
-          this.session?.onVoxelBrokenByPlayer(ev.material);
           this.voxelsBrokenThisFrame = true;
-        } else {
-          this.session?.onVoxelBrokenByCollapse(ev.material);
         }
       }),
       gameEvents.on('drill:burst', (ev) => {
+        this.session?.onBurstUsed();
         this.burstFlash = 1.0;
         this.cameraShake.addTrauma(0.55);
         this.audio.playBurstBlast();
@@ -323,10 +357,10 @@ export class GameEngine {
         this.sparks.spawnSparks(ev.worldPos, ev.direction, 18, 0xffb347);
       }),
       gameEvents.on('c4:detonated', (ev) => {
-        this.burstFlash = 1.0;
-        this.cameraShake.addTrauma(0.82);
-        this.particles.spawnCollapseDust(ev.worldPos, 20);
-        this.sparks.spawnSparks(ev.worldPos, [0, 1, 0], 26, 0xff8c2b);
+        this.onC4Detonated(ev.worldPos, ev.radius, ev.shockRadius, ev.brokenCount, ev.sequenceIndex, ev.sequenceLength);
+      }),
+      gameEvents.on('c4:refunded', () => {
+        this.hud.showToast('C4 LOST ITS ANCHOR — CHARGE REFUNDED', 'amber');
       }),
       gameEvents.on('physics:stress', (ev) => {
         this.audio.playStressCreak();
@@ -445,7 +479,7 @@ export class GameEngine {
         this.audio.unlock();
         this.audio.playUiClick();
         const playNow = this.overlay.getMode() === 'hidden';
-        this.loadSeed(this.currentLevel.config.seedCode, playNow);
+        this.reloadCurrentLevel(playNow);
         return;
       }
 
@@ -531,8 +565,25 @@ export class GameEngine {
     });
   }
 
-  loadSeed(seedCode: string, enterPlay: boolean): void {
-    const generated = generateLevel(seedCode, this.modules);
+  /**
+   * Loads (or reloads) a level. `levelOptions` pins the blueprint and issues the loadout;
+   * omit it for free play. The options are remembered so Retry reloads the same level.
+   */
+  loadSeed(seedCode: string, enterPlay: boolean, levelOptions?: LevelLoadOptions): void {
+    const generated = generateLevel(seedCode, this.modules, levelOptions?.build);
+    if (levelOptions?.loadout) {
+      generated.config.loadout = { ...levelOptions.loadout };
+    }
+    if (levelOptions?.missionId !== undefined) {
+      generated.config.missionId = levelOptions.missionId;
+    }
+    this.lastLevelOptions = levelOptions
+      ? {
+          build: levelOptions.build ? { ...levelOptions.build } : undefined,
+          loadout: levelOptions.loadout ? { ...levelOptions.loadout } : undefined,
+          missionId: levelOptions.missionId,
+        }
+      : undefined;
     this.currentLevel = generated;
     this.currentGrid = generated.grid;
 
@@ -541,9 +592,12 @@ export class GameEngine {
     // Reset physics, FX, and mesher
     this.detachment.reset(this.currentGrid);
     this.c4System.setGrid(this.currentGrid);
+    this.c4System.setLoadout(generated.config.loadout);
     this.c4System.clearCharges();
+    this.pendingBlastImpulse = null;
     this.particles.clear();
     this.sparks.clear();
+    this.steelXRay.clear();
     this.cameraShake.reset();
     this.drillActions.resetCooldown();
     this.lmbDown = false;
@@ -573,6 +627,17 @@ export class GameEngine {
     }
   }
 
+  /** Reloads the current seed with the same level options (Retry / [R]). */
+  reloadCurrentLevel(enterPlay: boolean): void {
+    if (!this.currentLevel) return;
+    this.loadSeed(this.currentLevel.config.seedCode, enterPlay, this.lastLevelOptions);
+  }
+
+  /** Options the current level was loaded with (undefined = free play). */
+  getCurrentLevelOptions(): LevelLoadOptions | undefined {
+    return this.lastLevelOptions;
+  }
+
   private triggerStructuralScan(): void {
     const upgrades = getActiveUpgrades();
     if (!upgrades.structuralScanner || !this.currentGrid) return;
@@ -583,60 +648,141 @@ export class GameEngine {
       this.currentGrid.highlightStressVoxels(this.scannedIndices, false);
     }
 
+    // Full structure height. Weak substrate gets the amber surface tint; Armored Steel is shown
+    // as a cyan x-ray point cloud drawn through walls, so spines hidden inside columns show up.
     const grid = this.currentGrid;
     const found: number[] = [];
-    const maxY = Math.min(grid.height - 1, 18);
-    for (let y = 1; y <= maxY; y++) {
+    const steelCoords: number[] = [];
+    let steelFound = 0;
+    for (let y = 1; y < grid.height; y++) {
       for (let z = 0; z < grid.depth; z++) {
         for (let x = 0; x < grid.width; x++) {
           const idx = grid.index(x, y, z);
           const mat = grid.materials[idx] as VoxelMaterial;
           if (mat === VoxelMaterial.Sandstone || mat === VoxelMaterial.Keystone) {
             found.push(idx);
+          } else if (mat === VoxelMaterial.ArmoredSteel) {
+            const w = grid.voxelToWorld(x, y, z);
+            steelCoords.push(w[0], w[1], w[2]);
+            steelFound++;
           }
         }
       }
     }
 
-    if (found.length > 0) {
-      grid.highlightStressVoxels(found, true);
+    if (found.length > 0 || steelFound > 0) {
+      if (found.length > 0) grid.highlightStressVoxels(found, true);
+      if (steelFound > 0) this.steelXRay.show(steelCoords, 3.5);
       this.scannedIndices = found;
       this.scanActiveRemaining = 3.5;
       this.scanCooldownRemaining = 6.5;
       this.audio.playUiClick();
-      this.hud.showToast('LOAD SCANNER: WEAK SUBSTRATE HIGHLIGHTED', 'amber');
+      this.hud.showToast(
+        steelFound > 0
+          ? 'LOAD SCANNER: WEAK SUBSTRATE & ARMORED STEEL HIGHLIGHTED'
+          : 'LOAD SCANNER: WEAK SUBSTRATE HIGHLIGHTED',
+        'amber'
+      );
     }
   }
 
   private plantC4(): void {
+    const result = this.c4System.plant();
     const state = this.c4System.getState();
-    if (!state.unlocked) {
-      this.hud.showToast('UNLOCK C4 DEMOLITION PACK AT 20★', 'amber');
-      return;
-    }
-    if (state.availableCharges <= 0) {
-      this.hud.showToast(
-        state.plantedCount > 0 ? 'NO CHARGES LEFT — PRESS [X] TO DETONATE' : 'C4 RECHARGING...',
-        'amber'
-      );
-      return;
-    }
-    const planted = this.c4System.plant();
-    if (planted) {
-      const next = this.c4System.getState();
-      this.hud.showToast(`C4 ARMED (${next.plantedCount}) — PRESS [X] TO DETONATE`, 'amber');
-    } else {
-      this.hud.showToast('AIM CLOSER AT DESTRUCTIBLE STRUCTURE', 'amber');
+    switch (result) {
+      case 'planted':
+        this.hud.showToast(
+          state.mode === 'fixed'
+            ? `C4 ARMED (${state.plantedCount}) · ${state.availableCharges} LEFT — [X] DETONATE`
+            : `C4 ARMED (${state.plantedCount}) — PRESS [X] TO DETONATE`,
+          'amber'
+        );
+        break;
+      case 'disabled':
+        this.hud.showToast(
+          this.currentLevel?.config.loadout?.c4Charges === 0
+            ? 'NO C4 ISSUED FOR THIS LEVEL'
+            : 'UNLOCK C4 DEMOLITION PACK AT 20★',
+          'amber'
+        );
+        break;
+      case 'sequence_running':
+        this.hud.showToast('DETONATION IN PROGRESS', 'red');
+        break;
+      case 'empty':
+        if (state.plantedCount > 0) {
+          this.hud.showToast('NO CHARGES LEFT — PRESS [X] TO DETONATE', 'amber');
+        } else if (state.mode === 'fixed') {
+          this.hud.showToast('NO CHARGES LEFT — [R] RESTART', 'red');
+        } else {
+          this.hud.showToast('C4 RECHARGING...', 'amber');
+        }
+        break;
+      case 'no_target':
+        this.hud.showToast('AIM CLOSER AT DESTRUCTIBLE STRUCTURE', 'amber');
+        break;
     }
   }
 
   private detonateC4(): void {
     const state = this.c4System.getState();
-    if (!state.unlocked || state.plantedCount === 0) return;
-    const broken = this.c4System.detonateAll();
-    if (broken > 0) {
-      this.voxelsBrokenThisFrame = true;
-      this.hud.showToast(`C4 DETONATED · ${broken} VOXELS BREACHED`, 'green');
+    if (state.sequenceActive || state.plantedCount === 0) return;
+    const armed = this.c4System.detonateAll();
+    if (armed > 0) {
+      this.hud.showToast(armed > 1 ? `DETONATING ${armed} CHARGES…` : 'DETONATING…', 'red');
+    }
+  }
+
+  private onC4Detonated(
+    pos: [number, number, number],
+    breachRadius: number,
+    shockRadius: number,
+    brokenCount: number,
+    sequenceIndex: number,
+    sequenceLength: number
+  ): void {
+    this.session?.onChargeDetonated();
+    this.burstFlash = 1.0;
+    this.particles.spawnCollapseDust(pos, 20);
+    this.sparks.spawnSparks(pos, [0, 1, 0], 26, 0xff8c2b);
+
+    // Shake + loudness scale with distance from the player's eye.
+    const eye = this.fpsController.getEyePosition();
+    const dx = eye.x - pos[0];
+    const dy = eye.y - pos[1];
+    const dz = eye.z - pos[2];
+    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const proximity = Math.max(0.12, Math.min(1, 1 - (dist - shockRadius) / 22));
+    this.cameraShake.addTrauma(0.3 + 0.62 * proximity);
+    if (dist <= shockRadius * 1.6) {
+      this.cameraShake.triggerHitstop(0.05);
+    }
+    this.audio.playC4Detonate(0.35 + 0.65 * proximity);
+
+    // Blast push when standing inside the shock shell (no damage model).
+    if (dist < shockRadius && getSettings().rubbleKnockback) {
+      const p = this.fpsController.getPosition();
+      let hx = p.x - pos[0];
+      let hz = p.z - pos[2];
+      const hLen = Math.sqrt(hx * hx + hz * hz);
+      if (hLen > 1e-3) {
+        hx /= hLen;
+        hz /= hLen;
+      } else {
+        hx = 0;
+        hz = 0;
+      }
+      const strength = 3 + 5 * (1 - dist / shockRadius);
+      this.fpsController.applyKnockback([hx * strength, 2.2 + strength * 0.35, hz * strength]);
+    }
+
+    // Applied after this frame's detachment pass so freshly cut debris is pushed too.
+    this.pendingBlastImpulse = { pos: [pos[0], pos[1], pos[2]], radius: Math.max(breachRadius, shockRadius) * 1.6 };
+
+    if (sequenceLength > 1) {
+      this.hud.showToast(`CHARGE ${sequenceIndex}/${sequenceLength} · ${brokenCount} VOXELS BREACHED`, 'green');
+    } else {
+      this.hud.showToast(`C4 DETONATED · ${brokenCount} VOXELS BREACHED`, 'green');
     }
   }
 
@@ -751,15 +897,13 @@ export class GameEngine {
         );
       }
 
-      this.c4System.update(dt);
+      // Charges fire one per frame at most; voxel:broken (byPlayer) sets voxelsBrokenThisFrame,
+      // so each blast gets its own detachment pass + mesh rebuild below.
+      this.c4System.update(dt, isPlaying);
       const c4State = this.c4System.getState();
       this.hud.setC4State(c4State);
       if (isTouch) {
-        this.touchControls.setC4State(
-          c4State.unlocked,
-          c4State.availableCharges,
-          c4State.plantedCount
-        );
+        this.touchControls.setC4State(c4State);
       }
 
       // Overdrive Hammer extra sparks when ramped up
@@ -787,6 +931,14 @@ export class GameEngine {
       if (this.voxelsBrokenThisFrame) {
         this.voxelsBrokenThisFrame = false;
         this.detachment.onVoxelsChanged(this.currentGrid);
+      }
+      if (this.pendingBlastImpulse) {
+        this.detachment.applyRadialImpulse(
+          this.pendingBlastImpulse.pos,
+          this.pendingBlastImpulse.radius,
+          3.2
+        );
+        this.pendingBlastImpulse = null;
       }
 
       // 3. Step structural detachment & Rapier3D physics
@@ -828,6 +980,7 @@ export class GameEngine {
 
     this.particles.update(dt);
     this.sparks.update(dt);
+    this.steelXRay.update(dt);
 
     // 6. Throttled HUD progress refresh (~12 Hz)
     this.hudUpdateAccum += rawDt;
@@ -856,15 +1009,28 @@ export class GameEngine {
         activeTelegraphs: this.detachment.getActiveTelegraphs().length,
         stars: this.session?.starsEarned ?? 0,
         cleared: this.session?.cleared ?? false,
+        blastedCount: this.session?.blastedCount ?? 0,
+        chargesUsed: this.session?.chargesUsed ?? 0,
+        burstsUsed: this.session?.burstsUsed ?? 0,
+        c4: this.c4System.getState(),
       }),
       startPlay: () => {
         this.overlay.hide();
         this.hud.setVisible(true);
       },
-      loadSeed: (seedCode: string) => {
-        this.loadSeed(seedCode, false);
+      loadSeed: (seedCode: string, levelOptions?: LevelLoadOptions) => {
+        this.loadSeed(seedCode, false, levelOptions);
         this.overlay.hide();
         this.hud.setVisible(true);
+      },
+      setC4Loadout: (charges: number | null) => {
+        if (!this.currentLevel) return;
+        const loadout: LevelLoadout = { c4Charges: charges };
+        this.currentLevel.config.loadout = loadout;
+        this.lastLevelOptions = { ...(this.lastLevelOptions ?? {}), loadout: { ...loadout } };
+        this.c4System.setLoadout(loadout);
+        // Start the new loadout fresh (planted charges removed, pack refilled, spent reset).
+        this.c4System.clearCharges();
       },
       triggerTestDrill: (steps = 6) => {
         if (!this.currentGrid || !this.currentLevel) return { broken: 0, detached: 0 };
@@ -887,6 +1053,7 @@ export class GameEngine {
                 material: h.material,
                 worldPos: h.worldPos,
                 byPlayer: true,
+                cause: 'drill',
               });
             }
           }
@@ -915,6 +1082,7 @@ export class GameEngine {
               material: h.material,
               worldPos: h.worldPos,
               byPlayer: true,
+              cause: 'burst',
             });
           }
         }
@@ -960,6 +1128,7 @@ export class GameEngine {
     this.drillViewmodel.dispose();
     this.particles.dispose();
     this.sparks.dispose();
+    this.steelXRay.dispose();
     this.audio.dispose();
     this.hud.dispose();
     this.overlay.dispose();

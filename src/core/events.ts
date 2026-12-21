@@ -6,6 +6,9 @@ import type {
   StressTelegraphEvent,
 } from './types';
 
+/** What removed a voxel. `collapse` = structural fracture / debris crush (not the player). */
+export type VoxelBreakCause = 'drill' | 'burst' | 'c4' | 'collapse';
+
 export interface GameEventMap {
   'voxel:damaged': {
     x: number;
@@ -23,6 +26,7 @@ export interface GameEventMap {
     material: VoxelMaterial;
     worldPos: [number, number, number];
     byPlayer: boolean;
+    cause: VoxelBreakCause;
   };
   'physics:stress': StressTelegraphEvent;
   'physics:detached': DetachmentEvent;
@@ -76,8 +80,18 @@ export interface GameEventMap {
   };
   'c4:detonated': {
     worldPos: [number, number, number];
+    /** Breach radius (m): everything but Bedrock inside it is destroyed. */
     radius: number;
+    /** Shock-shell radius (m): non-steel materials take falloff damage out to here. */
+    shockRadius: number;
     brokenCount: number;
+    /** 1-based position in the detonation sequence and its length. */
+    sequenceIndex: number;
+    sequenceLength: number;
+  };
+  'c4:refunded': {
+    worldPos: [number, number, number];
+    count: number;
   };
   'audio:mute': {
     muted: boolean;

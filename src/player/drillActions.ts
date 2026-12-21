@@ -16,6 +16,8 @@ export const CONTINUOUS_BORE_RADIUS_M = 0.28;
 export const BURST_BORE_RADIUS_M = 0.62;
 export const BURST_DAMAGE = 260;
 export const BURST_COOLDOWN_SEC = 2.2;
+/** Minimum seconds between spark/ping feedback events when the drill or burst hits Armored Steel. */
+export const ARMOR_FEEDBACK_INTERVAL_SEC = 0.11;
 
 export interface DrillInputState {
   primaryHeld: boolean;
@@ -42,6 +44,7 @@ export class DrillActions {
   private cooldownRemaining = 0;
   private overdriveCharge = 0;
   private aimedMaterial: VoxelMaterial = VoxelMaterial.Air;
+  private armorFeedbackCooldown = 0;
 
   constructor(
     reachM = DRILL_REACH_M,
@@ -58,6 +61,7 @@ export class DrillActions {
   resetCooldown(): void {
     this.cooldownRemaining = 0;
     this.overdriveCharge = 0;
+    this.armorFeedbackCooldown = 0;
   }
 
   update(
@@ -74,6 +78,9 @@ export class DrillActions {
       : this.burstCooldownSec;
     if (this.cooldownRemaining > 0) {
       this.cooldownRemaining = Math.max(0, this.cooldownRemaining - safeDt);
+    }
+    if (this.armorFeedbackCooldown > 0) {
+      this.armorFeedbackCooldown = Math.max(0, this.armorFeedbackCooldown - safeDt);
     }
 
     const burstReady = this.cooldownRemaining <= 0.0001;
@@ -135,6 +142,7 @@ export class DrillActions {
         burstDamage
       );
 
+      let steelFeedback = 0;
       for (let i = 0; i < hits.length; i++) {
         const h = hits[i];
         if (h.broken) {
@@ -146,7 +154,22 @@ export class DrillActions {
             material: h.material,
             worldPos: h.worldPos,
             byPlayer: true,
+            cause: 'burst',
           });
+        } else if (h.material === VoxelMaterial.ArmoredSteel) {
+          // Burst-proof: a few sparks/pings only (no damage was dealt).
+          if (steelFeedback < 3) {
+            steelFeedback++;
+            gameEvents.emit('voxel:damaged', {
+              x: h.x,
+              y: h.y,
+              z: h.z,
+              material: h.material,
+              hp: h.hp,
+              maxHp: h.maxHp,
+              worldPos: h.worldPos,
+            });
+          }
         } else if (h.material !== VoxelMaterial.Bedrock) {
           gameEvents.emit('voxel:damaged', {
             x: h.x,
@@ -171,14 +194,25 @@ export class DrillActions {
       hitMaterial = targetHit.material;
       const spec = targetSpec!;
 
-      if (spec.destructible && safeDt > 0) {
+      if (targetHit.material === VoxelMaterial.ArmoredSteel) {
+        // Armored Steel is drill-proof (C4 only): no damage, rate-limited spark + ping feedback.
+        if (safeDt > 0 && this.armorFeedbackCooldown <= 0) {
+          this.armorFeedbackCooldown = ARMOR_FEEDBACK_INTERVAL_SEC;
+          gameEvents.emit('voxel:damaged', {
+            x: targetHit.x,
+            y: targetHit.y,
+            z: targetHit.z,
+            material: targetHit.material,
+            hp: grid.getHp(targetHit.x, targetHit.y, targetHit.z),
+            maxHp: targetSpec?.hp ?? 255,
+            worldPos: targetHit.worldPos,
+          });
+        }
+      } else if (spec.destructible && safeDt > 0) {
         let upgradeMult = 1.0;
-        let speedMult = spec.drillSpeedMultiplier;
+        const speedMult = spec.drillSpeedMultiplier;
 
-        if (targetHit.material === VoxelMaterial.ArmoredSteel) {
-          // Armored Steel deflects standard drilling; Carbide Bit allows slow scratching.
-          speedMult = upgrades?.carbideBit ? 0.22 : 0.05;
-        } else if (
+        if (
           upgrades?.carbideBit &&
           (targetHit.material === VoxelMaterial.Concrete ||
             targetHit.material === VoxelMaterial.Rebar)
@@ -214,9 +248,11 @@ export class DrillActions {
               material: h.material,
               worldPos: h.worldPos,
               byPlayer: true,
+              cause: 'drill',
             });
           } else if (
             !emittedDamaged &&
+            h.material !== VoxelMaterial.ArmoredSteel &&
             h.material !== VoxelMaterial.Bedrock &&
             h.x === targetHit.x &&
             h.y === targetHit.y &&

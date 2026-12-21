@@ -1,12 +1,17 @@
 import {
   ARCHETYPE_IDS,
+  ARCHETYPE_VARIANTS,
   MAX_SOLID_VOXELS,
+  VoxelMaterial,
+  type ArchetypeId,
+  type ArmorLevel,
   type VoxBinCatalog,
   type VoxBinModuleData,
 } from '../core';
 import { parseVoxBin } from '../voxel/voxbinLoader';
 import { generateLevel } from './assembler';
 import { validateLevel } from './validator';
+import { simulateC4Plan, simulateDrillEverything } from './solvability';
 
 interface MinimalNodeFs {
   readFileSync(p: string, encoding: 'utf8'): string;
@@ -21,6 +26,7 @@ interface MinimalNodePath {
 declare const process: {
   cwd(): string;
   exit(code: number): never;
+  argv: string[];
 };
 
 const SEEDS_PER_ARCHETYPE = 50;
@@ -61,7 +67,14 @@ async function main(): Promise<void> {
   let totalTested = 0;
   let totalFailures = 0;
 
-  for (const archetype of ARCHETYPE_IDS) {
+  // Optional CLI filter: `npm run test:procgen -- WATERTOWER CHIMNEY`
+  const filter = process.argv
+    .slice(2)
+    .map((a) => a.toUpperCase())
+    .filter((a) => ARCHETYPE_IDS.includes(a as ArchetypeId)) as ArchetypeId[];
+  const archetypes: readonly ArchetypeId[] = filter.length > 0 ? filter : ARCHETYPE_IDS;
+
+  for (const archetype of archetypes) {
     let minVoxels = Infinity;
     let maxVoxels = 0;
     let sumVoxels = 0;
@@ -131,8 +144,72 @@ async function main(): Promise<void> {
     const avgVoxels = Math.round(sumVoxels / SEEDS_PER_ARCHETYPE);
     const avgAttempts = (totalAttempts / SEEDS_PER_ARCHETYPE).toFixed(2);
     console.log(
-      `  ${archetype.padEnd(8)} | ${SEEDS_PER_ARCHETYPE} seeds | voxels min=${minVoxels} avg=${avgVoxels} max=${maxVoxels} | avg attempts=${avgAttempts}`
+      `  ${archetype.padEnd(10)} | ${SEEDS_PER_ARCHETYPE} seeds | voxels min=${minVoxels} avg=${avgVoxels} max=${maxVoxels} | avg attempts=${avgAttempts}`
     );
+  }
+
+  // Blueprint matrix: every variant x armor level must be pinnable, valid and deterministic.
+  const ARMOR_LEVELS: readonly ArmorLevel[] = ['none', 'light', 'heavy'];
+  const MATRIX_SEEDS = [7, 4242, 90817];
+  console.log('\nBlueprint matrix (variant x armor, pinned options)...');
+  for (const archetype of archetypes) {
+    let matrixFailures = 0;
+    for (const variant of ARCHETYPE_VARIANTS[archetype]) {
+      for (const armor of ARMOR_LEVELS) {
+        for (const seedNum of MATRIX_SEEDS) {
+          totalTested++;
+          const tag = `${archetype}-${seedNum} [${variant}/${armor}]`;
+          try {
+            const level = generateLevel({ archetype, seedNum }, modules, { variant, armor });
+            const validation = validateLevel(level.grid, level.loadZones);
+            const steel = level.metrics.materialCounts[VoxelMaterial.ArmoredSteel];
+            const problems: string[] = [];
+            if (!validation.valid) problems.push(validation.reasons.join('; '));
+            if (level.config.variant !== variant) problems.push(`variant reported as ${level.config.variant}`);
+            if (level.config.armor !== armor) problems.push(`armor reported as ${level.config.armor}`);
+            if (armor === 'none' && steel > 0) problems.push(`armor 'none' but ${steel} ArmoredSteel voxels`);
+            if (armor !== 'none' && steel === 0) problems.push(`armor '${armor}' but no ArmoredSteel voxels`);
+            const repeat = generateLevel({ archetype, seedNum }, modules, { variant, armor });
+            if (!arraysEqual(level.grid.materials, repeat.grid.materials)) problems.push('non-deterministic');
+
+            // Solvability (see solvability.ts): drill-only must work for none/light and must
+            // NOT work for heavy, where a handful of C4 charges at the load zones must.
+            const regions = level.config.regions;
+            const pct = (v: number): string => `${Math.round(v * 100)}%`;
+            const drill = simulateDrillEverything(level.grid, regions);
+            if (armor === 'heavy') {
+              if (drill.coresDroppedRatio >= 0.5 || drill.detachedRatio >= 0.5) {
+                problems.push(
+                  `heavy armor is bypassable with the drill (detached ${pct(drill.detachedRatio)}, cores ${pct(drill.coresDroppedRatio)})`
+                );
+              }
+              const charges = Math.min(5, level.loadZones.length);
+              const c4 = simulateC4Plan(level.grid, level.loadZones, charges, regions);
+              if (c4.collapseRatio < 0.5 || c4.coresDroppedRatio < 0.85) {
+                problems.push(
+                  `not solvable with ${charges} C4 at load zones (collapse ${pct(c4.collapseRatio)}, cores ${pct(c4.coresDroppedRatio)})`
+                );
+              }
+            } else if (drill.collapseRatio < 0.6 || drill.coresDroppedRatio < 0.85) {
+              problems.push(
+                `not solvable drill-only (collapse ${pct(drill.collapseRatio)}, cores ${pct(drill.coresDroppedRatio)})`
+              );
+            }
+            if (level.metrics.coreVoxels === 0) problems.push('no Keystone core voxels');
+            if (problems.length > 0) {
+              console.error(`[FAIL] ${tag}: ${problems.join(' | ')}`);
+              totalFailures++;
+              matrixFailures++;
+            }
+          } catch (err) {
+            console.error(`[FAIL] ${tag}: ${(err as Error).message}`);
+            totalFailures++;
+            matrixFailures++;
+          }
+        }
+      }
+    }
+    console.log(`  ${archetype.padEnd(10)} | matrix failures=${matrixFailures}`);
   }
 
   console.log(`\nTotal tested: ${totalTested}, Failures: ${totalFailures}`);

@@ -18,7 +18,7 @@ export interface MaterialSpec {
   colorHex: number;
   drillSpeedMultiplier: number;
   destructible: boolean;
-  /** If true, standard drilling barely scratches it; C4 or heavy blasts breach it cleanly. */
+  /** If true, Drill, Burst and debris crush deal no damage; only a C4 breach (armor-piercing carve) removes it. */
   blastResistant?: boolean;
   audioPitch: number;
   chipSprite: string;
@@ -124,7 +124,7 @@ export const MATERIALS: Record<VoxelMaterial, MaterialSpec> = {
     density: 4.5,
     hardness: 1.0,
     colorHex: 0x3b4d63,
-    drillSpeedMultiplier: 0.08,
+    drillSpeedMultiplier: 0,
     destructible: true,
     blastResistant: true,
     audioPitch: 1.7,
